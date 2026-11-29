@@ -266,6 +266,7 @@ function Evidence({ kind, row, subjectKey, headingRef, onClose, archived, onOpen
 }) {
   const [detail, setDetail] = useState<DeviceProfileDetail | null>(null);
   const [error, setError] = useState('');
+  const refreshDetail = useRef<(() => void) | null>(null);
   const profileId = !archived && kind === 'inventory' ? row.id : null;
   useEffect(() => {
     if (!profileId) return;
@@ -282,7 +283,11 @@ function Evidence({ kind, row, subjectKey, headingRef, onClose, archived, onOpen
         setError(failure instanceof Error ? failure.message : 'Backend unavailable');
       }
     }, 4000);
-    return poll.stop;
+    refreshDetail.current = () => { void poll.refresh(); };
+    return () => {
+      refreshDetail.current = null;
+      poll.stop();
+    };
   }, [profileId]);
 
   const evidence: Json = { ...row, ...detail };
@@ -298,10 +303,11 @@ function Evidence({ kind, row, subjectKey, headingRef, onClose, archived, onOpen
   ));
   const uncloakIntent: Omit<OpsLaunchIntent, 'id'> | null = onOpenInOps && !archived
     ? kind === 'hidden' && row.bssid && row.nameStatus !== 'Name observed' && !row.ssid
+      && Array.isArray(row.clients) && row.clients.length > 0
       ? { tab: 'uncloak', apId: String(row.bssid) }
-      : kind === 'aps' && row.bssid
+      : kind === 'aps' && row.bssid && !row.nonTransmitted && row.frequencyMhz !== 0
         ? {
-            tab: 'handshake',
+            tab: row.security === 'Open' ? 'evil-twin' : 'handshake',
             apId: String(row.bssid),
             ssid: typeof row.ssid === 'string' ? row.ssid : undefined,
             channel: typeof row.channel === 'number' ? row.channel : undefined,
@@ -312,7 +318,23 @@ function Evidence({ kind, row, subjectKey, headingRef, onClose, archived, onOpen
               targetId: typeof row.clientId === 'string' ? row.clientId : undefined,
               apId: String(row.bssid),
             }
-          : null
+          : kind === 'inventory' && row.associatedAp?.apId
+            ? {
+                tab: 'handshake',
+                targetId: String(row.id),
+                apId: String(row.associatedAp.apId),
+                ssid: typeof row.associatedAp.ssid === 'string' ? row.associatedAp.ssid : undefined,
+                channel: typeof row.associatedAp.channel === 'number' && row.associatedAp.channel > 0
+                  ? row.associatedAp.channel : undefined,
+              }
+            : kind === 'roams' && row.toBssid
+              ? {
+                  tab: 'handshake',
+                  targetId: typeof row.clientId === 'string' ? row.clientId : undefined,
+                  apId: String(row.toBssid),
+                  channel: typeof row.toChannel === 'number' ? row.toChannel : undefined,
+                }
+              : null
     : null;
   return (
     <aside className="evidence" id="observation-evidence" aria-label="Observation evidence">
@@ -358,7 +380,7 @@ function Evidence({ kind, row, subjectKey, headingRef, onClose, archived, onOpen
       {error && <p className="inline-error" role="status">Additional device detail unavailable. {error}</p>}
       {kind === 'inventory' && <ManagementEvidence features={row.capabilities?.managementFeatures}
         modes={row.capabilities?.securityModes} akms={row.capabilities?.rsnAkmSuites} />}
-      {detail && profileId && <ProfilerEvidence detail={detail} observedId={profileId} />}
+      {detail && profileId && <ProfilerEvidence detail={detail} observedId={profileId} onSaved={() => refreshDetail.current?.()} />}
       {kind === 'inventory' && priority.some(key => !classificationFields.includes(key)) && (
         <section className="evidence-group" aria-label="Device observations">
           <h3>Device observations</h3>

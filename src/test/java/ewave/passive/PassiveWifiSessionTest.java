@@ -1469,6 +1469,44 @@ class PassiveWifiSessionTest {
         assertTrue(ambiguous.snapshot().roams().isEmpty());
     }
 
+    @Test void clearsStaleBeaconNameWhenApSwitchesFromVisibleToHiddenMidSession() {
+        var ids = new SessionIdentifiers();
+        var topology = new TopologyBuilder(ids);
+        long t = 1_000;
+        observe(topology, ids, decode(beacon(8, AP, ssid("VisibleFirst"), 100), t));
+        var visible = accessPoint(topology, ids, AP);
+        assertFalse(visible.ssidHidden());
+        assertEquals("VisibleFirst", visible.ssid());
+
+        observe(topology, ids, decode(beacon(8, AP, new byte[0], 200), t + 100));
+        var hidden = accessPoint(topology, ids, AP);
+        assertTrue(hidden.ssidHidden());
+        assertNull(hidden.ssid());
+        assertNull(hidden.hiddenSsidEvidence().name());
+    }
+
+    @Test void keepsNeighborhoodProbesEnabledUnderUiRestrictCapture() throws Exception {
+        String oldBssids = System.getProperty("rf.bssids");
+        String oldProbes = System.getProperty("rf.neighborhoodProbes");
+        try {
+            System.clearProperty("rf.bssids");
+            System.clearProperty("rf.neighborhoodProbes");
+            var session = new PassiveWifiSession(new DeviceProfiler());
+            var profile = new MyNetworkProfile(
+                    List.of(new MyNetworkProfile.Entry(java.util.UUID.randomUUID(), AP, "Lab AP")),
+                    List.of(),
+                    true);
+            session.configure(profile);
+            var observation = session.observe(decode(ProbeFrames.frame("NeighborhoodSsid"), System.currentTimeMillis()));
+            assertFalse(observation.inventory());
+            assertTrue(observation.probe());
+            assertEquals(1, session.audit().totalProbes());
+        } finally {
+            restoreProperty("rf.bssids", oldBssids);
+            restoreProperty("rf.neighborhoodProbes", oldProbes);
+        }
+    }
+
     private static byte[] radiotapFreq(byte[] wifi, int frequencyMhz) {
         return ByteBuffer.allocate(13 + wifi.length).order(ByteOrder.LITTLE_ENDIAN)
                 .put((byte) 0).put((byte) 0).putShort((short) 13).putInt(0x28)

@@ -20,6 +20,14 @@ export function linkEvidence(source: string): 'association' | 'data' | 'other' {
   return source === 'DATA' ? 'data' : 'other';
 }
 
+export function compareAccessPointsBySsid(a: AccessPointObservation, b: AccessPointObservation): number {
+  const aSsid = a.ssid?.trim() ?? '';
+  const bSsid = b.ssid?.trim() ?? '';
+  if (Boolean(aSsid) !== Boolean(bSsid)) return aSsid ? -1 : 1;
+  const bySsid = aSsid.localeCompare(bSsid, undefined, { sensitivity: 'base' });
+  return bySsid || a.bssid.localeCompare(b.bssid);
+}
+
 export function topologyDiagram(accessPoints: readonly AccessPointObservation[], links: readonly ClientLink[],
                                 selected: TopologyEndpoint | null) {
   const knownAps = new Map(accessPoints.map(ap => [ap.bssid, ap]));
@@ -29,7 +37,7 @@ export function topologyDiagram(accessPoints: readonly AccessPointObservation[],
     apIds.add(link.bssid);
     clientIds.add(link.clientId);
   }
-  const allAps = Array.from(apIds).sort().map(id => knownAps.get(id) ?? { bssid: id });
+  const allAps = Array.from(apIds).map(id => knownAps.get(id) ?? { bssid: id }).sort(compareAccessPointsBySsid);
   const allClients = Array.from(clientIds).sort();
   const bounded = allAps.length > maxAccessPoints || allClients.length > maxClients || links.length > maxLinks;
   if (!bounded) return { aps: allAps, clients: allClients, links, allAps, allClients, bounded };

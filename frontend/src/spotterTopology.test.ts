@@ -55,4 +55,15 @@ describe('Spotter topology', () => {
     expect(linkEvidence('REASSOC')).toBe('association');
     expect(linkEvidence('future-evidence')).toBe('other');
   });
+
+  it('sorts topology access points alphabetically by SSID with unnamed APs last', () => {
+    const graph = topologyDiagram([
+      { bssid: 'ap-1', ssid: '' },
+      { bssid: 'ap-2', ssid: 'zebra' },
+      { bssid: 'ap-3', ssid: 'Alpha' },
+      { bssid: 'ap-4' },
+    ], [], null);
+
+    expect(graph.allAps.map(ap => ap.bssid)).toEqual(['ap-3', 'ap-2', 'ap-1', 'ap-4']);
+  });
 });

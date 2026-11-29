@@ -804,8 +804,9 @@ public final class TopologyBuilder {
         ap.meshId = meshId.length <= 32 && !hidden(meshId) ? Dot11InformationElements.ssidLabel(meshId) : null;
         ap.beaconHiddenRole = isMesh(ies) ? "MESH_POINT" : SecurityDecoder.isMultiApBackhaul(ies) ? "MULTI_AP_BACKHAUL"
                 : SecurityDecoder.hasOweTransitionElement(ies) ? "OWE_TRANSITION_BSS" : null;
-        if (ap.name != null && ap.name.confidence() != RevealConfidence.AP_AUTHORITATIVE
-                && (!ap.hidden || !matchesMaskedLength(ap, ap.name.length()))) ap.name = null;
+        if (ap.name != null && ((ap.name.confidence() != RevealConfidence.AP_AUTHORITATIVE
+                && (!ap.hidden || !matchesMaskedLength(ap, ap.name.length())))
+                || (ap.hidden && "BEACON".equals(ap.name.source())))) ap.name = null;
 
         var owe = SecurityDecoder.decodeOweTransition(ies);
         String peerId = owe == null ? null : ids.id("wifi", owe.peerBssid());

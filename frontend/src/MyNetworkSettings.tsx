@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { get, send, type FingerprintSample, type Json, type MyNetwork, type NamedNetworkEntry } from './api';
 import { frameName } from './observations';
 import { startSnapshotPolling } from './snapshotPolling';
+import { SearchableSelect } from './SearchableSelect';
 
 type EntryKind = 'ap' | 'device';
 
@@ -139,10 +140,21 @@ export function MyNetworkSettings({ profile, onChanged }: {
             <option value="ap">Access point</option><option value="device">Device</option>
           </select></label>}
           {!editing && kind === 'ap' && options.length > 0 && (
-            <label>Observed access point<select value={selectedObservedId} onChange={event => setObservedId(event.target.value)}>
-              <option value="">Enter address manually</option>
-              {options.map(ap => <option value={ap.token} key={ap.token}>{ap.ssid || 'Name unavailable'} · {ap.token}</option>)}
-            </select></label>
+            <div className="capture-field">
+              <span>Observed access point</span>
+              <SearchableSelect
+                value={selectedObservedId}
+                onChange={setObservedId}
+                emptyOptionLabel="Enter address manually"
+                searchPlaceholder="Search AP SSID or channel…"
+                ariaLabel="Observed access point"
+                options={options.map(ap => ({
+                  value: ap.token,
+                  label: ap.ssid || 'Name unavailable',
+                  detail: `${ap.channel ? `CH ${ap.channel} · ` : ''}${ap.token}`,
+                }))}
+              />
+            </div>
           )}
           {!editing && !selectedObservedId && <label>{kind === 'ap' ? 'BSSID' : 'MAC address'}<input value={address}
             onChange={event => setAddress(event.target.value)} placeholder="00:11:22:33:44:55" maxLength={17} required /></label>}

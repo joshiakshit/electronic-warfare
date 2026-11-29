@@ -806,6 +806,7 @@ public final class PacketBridge implements AutoCloseable {
             if (current != null && captureInterface != null
                     && wiphy.equals(Objects.requireNonNullElse(wiphyResolver.apply(captureInterface), captureInterface))) {
                 current.opsPaused = false;
+                current.nextBoundary = System.nanoTime() + tickNanos;
                 current.tunedChannel = 0;
                 current.tunedFrequencyMhz = 0;
                 long now = System.nanoTime();
@@ -849,7 +850,7 @@ public final class PacketBridge implements AutoCloseable {
                     current.health.record(control, complete, frame, timestamp, now, monotonicMillis());
                     if (frame == null) return;
                     long receivedAt = System.nanoTime();
-                    if (current.scanner != null) advanceTicks(current, receivedAt);
+                    if (current.scanner != null && !current.opsPaused) advanceTicks(current, receivedAt);
                     int frequency = frame.frequencyMhz();
                     int slot = current.slot(frequency);
                     if (slot >= 0) {

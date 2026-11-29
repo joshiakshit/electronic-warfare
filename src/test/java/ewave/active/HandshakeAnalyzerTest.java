@@ -280,9 +280,13 @@ class HandshakeAnalyzerTest {
         assertTrue(tracker.observation().complete());
         assertEquals(rotatedLocal, tracker.observation().clientMac());
 
-        // If the pinned client actually completes/sends EAPOL frames, it takes priority.
+        // A stray M1 on the pinned client does not overwrite an already-complete rotated-MAC handshake;
+        // once the pinned client completes, it takes priority.
         tracker.accept(message(AP, CLIENT, 2437, 1, 5, "c"));
-        assertFalse(tracker.observation().complete());
+        assertTrue(tracker.observation().complete());
+        assertEquals(rotatedLocal, tracker.observation().clientMac());
+        for (int i = 2; i <= 4; i++) tracker.accept(message(AP, CLIENT, 2437, i, i < 3 ? 5 : 6, "c"));
+        assertTrue(tracker.observation().complete());
         assertEquals(CLIENT, tracker.observation().clientMac());
     }
 
@@ -301,10 +305,27 @@ class HandshakeAnalyzerTest {
         assertTrue(m1m2.observation().verifiable());
         assertEquals("M1_M2", m1m2.observation().verifiablePair());
 
-        // ReassocReq clears verifiable state and resets the active exchange.
+        // ReassocReq preserves an already-latched verifiable pair while clearing unlatched in-flight attempts.
         m1m2.accept(row("0x0002", "2437", AP, CLIENT, AP, "", "", "", "", "", "", ""));
-        assertFalse(m1m2.observation().verifiable());
-        assertNull(m1m2.observation().verifiablePair());
+        assertTrue(m1m2.observation().verifiable());
+        assertEquals("M1_M2", m1m2.observation().verifiablePair());
+
+        var unlatched = new HandshakePackets(AP, CLIENT, 2437, 6);
+        unlatched.accept(message(AP, CLIENT, 2437, 1, 1, "m1-only"));
+        unlatched.accept(row("0x0002", "2437", AP, CLIENT, AP, "", "", "", "", "", "", ""));
+        assertFalse(unlatched.observation().verifiable());
+        assertTrue(unlatched.observation().messages().isEmpty());
+
+        // With allowMacRotation, a complete rotated-MAC handshake beats a stray M1 on the pinned MAC.
+        String rotatedMac = "02:aa:bb:cc:dd:99";
+        var rotated = new HandshakePackets(AP, CLIENT, 2437, 6, true);
+        rotated.accept(message(AP, CLIENT, 2437, 1, 1, "stale-m1"));
+        rotated.accept(message(AP, rotatedMac, 2437, 1, 2, "anonce"));
+        rotated.accept(message(AP, rotatedMac, 2437, 2, 2, "snonce"));
+        rotated.accept(message(AP, rotatedMac, 2437, 3, 3, "anonce"));
+        rotated.accept(message(AP, rotatedMac, 2437, 4, 3, ""));
+        assertTrue(rotated.observation().complete());
+        assertEquals(rotatedMac, rotated.observation().clientMac());
 
         // M2+M3 with incrementing replay counter (M3 = M2 + 1) is also independently verifiable.
         var m2m3 = new HandshakePackets(AP, CLIENT, 2437, 6);

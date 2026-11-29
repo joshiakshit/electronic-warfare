@@ -59,8 +59,11 @@ final class HandshakePackets {
         if (client != null && !client.equalsIgnoreCase(peer)
                 && (!allowMacRotation || !isLocallyAdministered(peer))) return;
         if (subtype.equals("0x0000") || subtype.equals("0x0002")) {
-            exchanges.remove(peer);
-            recomputeBest();
+            var existing = exchanges.get(peer);
+            if (existing != null) {
+                existing.resetAttempt();
+                recomputeBest();
+            }
             return;
         }
         if (!fields[11].equals("1") && !fields[11].equalsIgnoreCase("true")) return;
@@ -80,12 +83,11 @@ final class HandshakePackets {
     }
 
     private void recomputeBest() {
-        if (client != null) {
-            var pinned = exchanges.get(client.toLowerCase(Locale.ROOT));
-            if (pinned != null && !pinned.effectiveMessages().isEmpty()) {
-                String pair = pinned.currentPair();
-                best = new Observation(client.toLowerCase(Locale.ROOT), pinned.effectiveMessages(),
-                        pinned.complete, pair != null, pair, totalEapolFrames);
+        String pinnedKey = client == null ? null : client.toLowerCase(Locale.ROOT);
+        if (pinnedKey != null) {
+            var pinned = exchanges.get(pinnedKey);
+            if (pinned != null && pinned.complete) {
+                best = new Observation(pinnedKey, pinned.effectiveMessages(), true, true, "M1_M2_M3_M4", totalEapolFrames);
                 return;
             }
         }
@@ -96,9 +98,12 @@ final class HandshakePackets {
             if (msgs.isEmpty()) continue;
             String pair = exchange.currentPair();
             boolean verifiable = pair != null;
-            if (candidate == null || (!candidate.complete() && (exchange.complete
-                    || (!candidate.verifiable() && verifiable)
-                    || (candidate.verifiable() == verifiable && msgs.size() > candidate.messages().size())))) {
+            boolean better = candidate == null
+                    || (!candidate.complete() && (exchange.complete
+                            || (!candidate.verifiable() && verifiable)
+                            || (candidate.verifiable() == verifiable && (msgs.size() > candidate.messages().size()
+                                    || (msgs.size() == candidate.messages().size() && entry.getKey().equals(pinnedKey))))));
+            if (better) {
                 candidate = new Observation(entry.getKey(), msgs, exchange.complete, verifiable, pair, totalEapolFrames);
             }
         }
@@ -132,24 +137,30 @@ final class HandshakePackets {
         String latchedPair;
         List<Integer> latchedMessages = List.of();
 
+        void resetAttempt() {
+            if (matchingResponse) {
+                latchedPair = "M1_M2";
+                latchedMessages = List.copyOf(messages);
+            } else if (matchedTwoThree && latchedPair == null) {
+                latchedPair = "M2_M3";
+                latchedMessages = List.copyOf(messages);
+            }
+            messages.clear();
+            apNonce = null;
+            firstReplay = 0;
+            matchingResponse = false;
+            secondReplay = null;
+            secondNonce = null;
+            matchedTwoThree = false;
+            thirdReplay = null;
+            complete = false;
+        }
+
         void accept(int message, long replay, String nonce) {
             if (message == 1 && (!nonce.equals(apNonce) || replay != firstReplay)) {
-                if (matchingResponse) {
-                    latchedPair = "M1_M2";
-                    latchedMessages = List.copyOf(messages);
-                } else if (matchedTwoThree && latchedPair == null) {
-                    latchedPair = "M2_M3";
-                    latchedMessages = List.copyOf(messages);
-                }
-                messages.clear();
+                resetAttempt();
                 apNonce = nonce;
                 firstReplay = replay;
-                matchingResponse = false;
-                secondReplay = null;
-                secondNonce = null;
-                matchedTwoThree = false;
-                thirdReplay = null;
-                complete = false;
             }
             if (message == 2) {
                 if (apNonce != null && !apNonce.isEmpty() && !nonce.isEmpty() && replay == firstReplay) {

@@ -1,4 +1,5 @@
 export const themes = [
+  { id: 'obsidian', label: 'Obsidian' },
   { id: 'slate-cyan', label: 'Slate + Cyan' },
   { id: 'graphite-amber', label: 'Graphite + Amber' },
   { id: 'ink-violet', label: 'Ink + Violet' },

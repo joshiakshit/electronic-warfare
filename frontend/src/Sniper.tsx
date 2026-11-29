@@ -4,6 +4,7 @@ import { get, send, type AccessPointObservation, type SniperMove, type SniperRep
 import { channelReading, sniperStartRequest } from './navigation';
 import { date, short } from './observations';
 import { startSnapshotPolling } from './snapshotPolling';
+import { SearchableSelect, type SelectOption } from './SearchableSelect';
 
 const moveLabels: Record<SniperMove['trigger'], string> = {
   CSA: '802.11h CSA',
@@ -13,10 +14,15 @@ const moveLabels: Record<SniperMove['trigger'], string> = {
   OBSERVED: 'Observed channel change',
 };
 
+function formatApOption(ap: AccessPointObservation): string {
+  return `${ap.ssid || 'Hidden network'} · ${ap.bssid}${ap.channel ? ` · CH ${ap.channel}` : ''}${ap.frequencyMhz ? ` · ${ap.frequencyMhz} MHz` : ''}`;
+}
+
 export function Sniper({ data, onChanged }: { data: SniperReport; onChanged: (report: SniperReport) => void }) {
   const [targetKind, setTargetKind] = useState<'ssid' | 'ap'>('ssid');
   const [ssid, setSsid] = useState('');
   const [apId, setApId] = useState('');
+  const [selectedApDetails, setSelectedApDetails] = useState<AccessPointObservation>();
   const [accessPoints, setAccessPoints] = useState<AccessPointObservation[]>();
   const [listError, setListError] = useState('');
   const [pending, setPending] = useState(false);
@@ -26,17 +32,26 @@ export function Sniper({ data, onChanged }: { data: SniperReport; onChanged: (re
   const active = Boolean(runId && run?.state !== 'IDLE');
   const candidates = run?.state === 'SEARCHING' || run?.state === 'SELECTING' ? run.candidates ?? [] : [];
   const sweeping = run?.state === 'SEARCHING' || run?.state === 'LOST_SEARCHING';
-  const selectedAp = accessPoints?.some(ap => ap.bssid === apId) ? apId : '';
+  const selectedAp = available && apId ? apId : '';
+  const listedSelectedAp = selectedAp ? accessPoints?.find(ap => ap.bssid === selectedAp) : undefined;
+  const preservedAp = selectedAp && !listedSelectedAp
+    ? (selectedApDetails?.bssid === selectedAp ? selectedApDetails : undefined)
+    : undefined;
   const byName = targetKind === 'ssid';
   const request = byName ? sniperStartRequest(ssid, available) : available && selectedAp ? { apId: selectedAp } : null;
 
   useEffect(() => {
+    if (!available) setSelectedApDetails(undefined);
     if (targetKind !== 'ap' || !available) return;
     const poll = startSnapshotPolling(async signal => {
       try {
         const report = await get<{ accessPoints: AccessPointObservation[] }>('/api/capture/access-points', signal);
         if (signal.aborted) return;
         setAccessPoints(report.accessPoints);
+        setSelectedApDetails(current => {
+          if (!current) return current;
+          return report.accessPoints.find(ap => ap.bssid === current.bssid) ?? current;
+        });
         setListError('');
       } catch (failure) {
         if (signal.aborted) return;
@@ -77,17 +92,33 @@ export function Sniper({ data, onChanged }: { data: SniperReport; onChanged: (re
             <input value={ssid} maxLength={32} onChange={event => setSsid(event.target.value)} placeholder="Enter exact SSID" />
           </label>
         ) : (
-          <label>Access point
-            <select value={selectedAp} onChange={event => setApId(event.target.value)}
-              disabled={!available || !accessPoints?.length || pending}>
-              <option value="">{available && !accessPoints && !listError ? 'Loading…' : 'Choose an observed access point'}</option>
-              {accessPoints?.map(ap => (
-                <option key={ap.bssid} value={ap.bssid}>
-                  {ap.ssid || 'Hidden network'} · {ap.bssid}{ap.channel ? ` · CH ${ap.channel}` : ''}{ap.frequencyMhz ? ` · ${ap.frequencyMhz} MHz` : ''}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="sniper-field">
+            <span className="sniper-field-label">Access point</span>
+            <SearchableSelect
+              value={selectedAp}
+              onChange={nextId => {
+                setApId(nextId);
+                setSelectedApDetails(nextId ? accessPoints?.find(ap => ap.bssid === nextId) : undefined);
+              }}
+              disabled={!available || (!accessPoints?.length && !selectedAp) || pending}
+              placeholder={available && !accessPoints && !listError ? 'Loading…' : 'Choose an observed access point'}
+              searchPlaceholder="Search router SSID, BSSID, channel…"
+              ariaLabel="Observed access point"
+              options={[
+                ...(selectedAp && !listedSelectedAp ? [{
+                  value: selectedAp,
+                  label: preservedAp ? `${preservedAp.ssid || 'Hidden network'} (last seen)` : `${selectedAp} (last seen)`,
+                  detail: preservedAp ? [preservedAp.bssid, preservedAp.channel ? `CH ${preservedAp.channel}` : '', preservedAp.frequencyMhz ? `${preservedAp.frequencyMhz} MHz` : ''].filter(Boolean).join(' · ') : selectedAp,
+                }] : []),
+                ...(accessPoints ?? []).map((ap): SelectOption => ({
+                  value: ap.bssid,
+                  label: ap.ssid || 'Hidden network',
+                  detail: [ap.bssid, ap.channel ? `CH ${ap.channel}` : '', ap.frequencyMhz ? `${ap.frequencyMhz} MHz` : ''].filter(Boolean).join(' · '),
+                  searchText: formatApOption(ap),
+                })),
+              ]}
+            />
+          </div>
         )}
         <button type="submit" disabled={pending || !request}><Play size={13} />{byName ? 'Start search' : 'Follow access point'}</button>
         <button type="button" className="secondary" disabled={pending || !active} onClick={() => {
@@ -102,6 +133,7 @@ export function Sniper({ data, onChanged }: { data: SniperReport; onChanged: (re
       {run && (
         <div className="detail-grid sniper-state">
           <div><span>Search state</span><b>{short(run.state)}</b></div>
+          {run.opsPaused && <div><span>Radio status</span><b>Paused for Lab Ops</b></div>}
           <div><span>Target network</span><b>{short(run.targetSsid || run.lockedSsid)}</b></div>
           <div><span>Selected AP</span><b className="mono">{short(run.lockedApId)}</b></div>
           <div><span>Channel / frequency</span><b>{channelReading(run.lockedChannel, run.lockedFrequencyMhz) || '—'}</b></div>

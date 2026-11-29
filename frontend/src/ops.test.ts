@@ -2,9 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   accessPointLabel, adoptBackendOperation, errorMessage, evilTwinAddressSummary, evilTwinChannelSupported,
   formatHistoryDuration, isDfsChannel, isLocallyAdministeredMac, matchesTargetFilter, operationIsRunning,
-  operationReadiness, operationTabForActive, opsApi, parseSsidList, pmkidRequestBody, pmfDeauthWarning,
+  operationReadiness, operationSteps, operationTabForActive, opsApi, parseSsidList, pmkidRequestBody, pmfDeauthWarning,
   polledOperation, pskSuitabilityWarning, sortObservedAps, sortOpsTargets, startPath, statusPath, targetLabel,
-  toolSummary, uncloakCandidates,
+  toolSummary, uncloakCandidates, workbenchForOperation, workbenchReadiness,
 } from './ops';
 
 describe('Ops request routing and labels', () => {
@@ -231,5 +231,38 @@ describe('Ops lab workbench helpers (#9A–#9D)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('groups operations into 3 workbenches, computes readiness, and derives animated step states', () => {
+    expect(workbenchForOperation('deauth')).toBe('disruption');
+    expect(workbenchForOperation('uncloak')).toBe('disruption');
+    expect(workbenchForOperation('handshake')).toBe('key-audit');
+    expect(workbenchForOperation('pmkid')).toBe('key-audit');
+    expect(workbenchForOperation('beacon')).toBe('rf-stress');
+    expect(workbenchForOperation('evil-twin')).toBe('rf-stress');
+
+    const capabilities = {
+      operations: [
+        { id: 'deauth', ready: true, missing: [] },
+        { id: 'uncloak', ready: false, missing: ['aireplay-ng'] },
+        { id: 'handshake', ready: true, missing: [] },
+        { id: 'pmkid', ready: true, missing: [] },
+      ],
+    } as any;
+    expect(workbenchReadiness(capabilities, 'disruption')).toEqual({
+      readyCount: 1, total: 2, allReady: false, anyReady: true,
+    });
+    expect(workbenchReadiness(capabilities, 'key-audit')).toEqual({
+      readyCount: 2, total: 2, allReady: true, anyReady: true,
+    });
+
+    expect(operationSteps('handshake', { running: true, beaconSeen: true, observedMessages: [1] }, null, true).map(s => s.state))
+      .toEqual(['done', 'done', 'active', 'pending']);
+    expect(operationSteps('handshake-verify', null, { vulnerable: true }, false).map(s => s.state))
+      .toEqual(['done', 'done', 'done', 'done']);
+    expect(operationSteps('uncloak', null, { status: 'deauth_sent' }, false, 7, false).map(s => s.state))
+      .toEqual(['done', 'done', 'active', 'pending']);
+    expect(operationSteps('deauth', null, { success: false, error: 'failed' }, false).map(s => s.state))
+      .toEqual(['done', 'failed', 'pending', 'pending']);
   });
 });

@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo } from 'react';
 import type { AccessPointObservation, SpotterObservations } from './api';
 import { isActiveLink, observationValue, spotterClientLabel } from './observations';
 import { endpointKey, linkEvidence, linkTouches, topologyDiagram, type TopologyEndpoint } from './spotterTopology';
+import { SearchableSelect, type SelectOption } from './SearchableSelect';
 
 const evidenceLabels = {
   association: 'Association or reassociation',
@@ -37,24 +38,13 @@ export function SpotterTopology({ accessPoints, edges, devices, essGroups, meshL
   const clientLabels = useMemo(() => new Map(devices?.map(device => [device.id, spotterClientLabel(device)])), [devices]);
   const groupSizes = useMemo(() => essSizes(essGroups), [essGroups]);
   const selectValue = selected ? endpointKey(selected) : '';
-  const wireColumn = useRef<HTMLDivElement>(null);
-  const [wireWidth, setWireWidth] = useState(0);
   const hasDiagram = graph.aps.length > 0;
-  useEffect(() => {
-    const column = wireColumn.current;
-    if (!column) return;
-    const measure = () => setWireWidth(column.clientWidth);
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(column);
-    return () => observer.disconnect();
-  }, [hasDiagram]);
 
   if (!hasDiagram && !meshLinks?.length) {
     return <div className="report-empty"><strong>No topology observations yet</strong></div>;
   }
 
-  const height = Math.max(graph.aps.length, graph.clients.length) * 70;
+  const height = Math.max(graph.aps.length, graph.clients.length, 1) * 70;
   const apPositions = new Map(graph.aps.map((ap, index) => [ap.bssid, height * (index + 0.5) / graph.aps.length]));
   const clientPositions = new Map(graph.clients.map((id, index) => [id, height * (index + 0.5) / graph.clients.length]));
   const activeLinks = selected ? graph.links.filter(link => linkTouches(selected, link)) : [];
@@ -75,26 +65,33 @@ export function SpotterTopology({ accessPoints, edges, devices, essGroups, meshL
             Showing {graph.aps.length}/{graph.allAps.length} APs, {graph.clients.length}/{graph.allClients.length} clients,
             and {graph.links.length}/{edges.length} observed links
           </span>
-          <label>
+          <div className="topology-focus-field">
             <span>Focus endpoint</span>
-            <select value={selectValue} onChange={event => {
-              const value = event.target.value;
-              const separator = value.indexOf(':');
-              onSelect(value ? { kind: value.startsWith('ap:') ? 'ap' : 'client', id: value.slice(separator + 1) } : null);
-            }}>
-              <option value="">All endpoints</option>
-              <optgroup label="Access points">
-                {graph.allAps.map(ap => (
-                  <option key={ap.bssid} value={endpointKey({ kind: 'ap', id: ap.bssid })}>{apName(ap)} · {ap.bssid}</option>
-                ))}
-              </optgroup>
-              <optgroup label="Observed clients">
-                {graph.allClients.map(id => <option key={id} value={endpointKey({ kind: 'client', id })}>
-                  {clientLabels.get(id) ? `${clientLabels.get(id)} · ${id}` : id}
-                </option>)}
-              </optgroup>
-            </select>
-          </label>
+            <SearchableSelect
+              value={selectValue}
+              emptyOptionLabel="All endpoints"
+              searchPlaceholder="Search AP or client…"
+              ariaLabel="Focus endpoint"
+              onChange={value => {
+                const separator = value.indexOf(':');
+                onSelect(value ? { kind: value.startsWith('ap:') ? 'ap' : 'client', id: value.slice(separator + 1) } : null);
+              }}
+              options={[
+                ...graph.allAps.map((ap): SelectOption => ({
+                  value: endpointKey({ kind: 'ap', id: ap.bssid }),
+                  label: apName(ap),
+                  detail: ap.bssid,
+                  group: 'Access points',
+                })),
+                ...graph.allClients.map((id): SelectOption => ({
+                  value: endpointKey({ kind: 'client', id }),
+                  label: clientLabels.get(id) || id,
+                  detail: clientLabels.get(id) ? id : undefined,
+                  group: 'Observed clients',
+                })),
+              ]}
+            />
+          </div>
         </div>
       )}
       {hasDiagram && <div className="topology-grid">
@@ -116,17 +113,25 @@ export function SpotterTopology({ accessPoints, edges, devices, essGroups, meshL
             );
           })}
         </div>
-        <div ref={wireColumn} className="topology-wires" style={{ height }} aria-hidden="true">
-          {graph.links.map(link => {
-            const from = apPositions.get(link.bssid)!;
-            const to = clientPositions.get(link.clientId)!;
-            const dy = to - from;
-            const active = selected && linkTouches(selected, link);
-            return <span key={JSON.stringify([link.bssid, link.clientId])}
-                         className={`topology-wire ${linkEvidence(link.source)}${active ? ' active' : ''}${isActiveLink(link) ? '' : ' historical'}`}
-                         title={observationValue('state', link)} hidden={wireWidth === 0}
-                         style={{ top: from, width: Math.hypot(wireWidth, dy), transform: `rotate(${Math.atan2(dy, wireWidth)}rad)` }} />;
-          })}
+        <div className="topology-wires" style={{ height }} aria-hidden="true">
+          <svg className="topology-svg" viewBox={`0 0 240 ${height}`} preserveAspectRatio="none">
+            {graph.links.map(link => {
+              const from = apPositions.get(link.bssid)!;
+              const to = clientPositions.get(link.clientId)!;
+              const active = selected && linkTouches(selected, link);
+              const classes = `topology-wire ${linkEvidence(link.source)}${active ? ' active' : ''}${isActiveLink(link) ? '' : ' historical'}`;
+              const d = `M 0,${from} C 110,${from} 130,${to} 240,${to}`;
+              return (
+                <g key={JSON.stringify([link.bssid, link.clientId])}>
+                  <path d={d} fill="none" vectorEffect="non-scaling-stroke" className={classes}>
+                    <title>{observationValue('state', link)}</title>
+                  </path>
+                  <circle cx="3" cy={from} r={active ? 3 : 2} className={`topology-anchor${active ? ' active' : ''}`} />
+                  <circle cx="237" cy={to} r={active ? 3 : 2} className={`topology-anchor${active ? ' active' : ''}`} />
+                </g>
+              );
+            })}
+          </svg>
         </div>
         <div className="topology-nodes">
           {graph.clients.length ? graph.clients.map(id => {

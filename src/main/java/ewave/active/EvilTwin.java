@@ -255,6 +255,7 @@ public final class EvilTwin {
     private void writeDnsmasqConfig() throws IOException {
         Path path = workDir.resolve("dnsmasq.conf");
         Files.writeString(path, String.join("\n",
+                "user=root",
                 "interface=" + apInterface,
                 "bind-interfaces",
                 "except-interface=lo",

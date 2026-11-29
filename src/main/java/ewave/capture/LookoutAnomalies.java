@@ -14,8 +14,8 @@ final class LookoutAnomalies {
     private static final long FLOOD_WINDOW = TimeUnit.SECONDS.toNanos(1);
     private static final long HOLD_WINDOW = TimeUnit.SECONDS.toNanos(15);
     private static final int HISTORY_LIMIT = 32;
-    private static final int BEACON_THRESHOLD_WITH_FLAG = 40;
-    private static final int BEACON_THRESHOLD_STANDALONE = 50;
+    private static final int BEACON_THRESHOLD_WITH_FLAG = 60;
+    private static final int BEACON_THRESHOLD_STANDALONE = 80;
 
     private final List<RadioStatus.Channel> channels;
     private final FrameCounts[] counts;

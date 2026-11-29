@@ -31,7 +31,7 @@ with open(os.environ["COMMAND_LOG"], "a") as log:
 if name == "uname": print("Linux")
 elif name == "java" and args == ["-version"]: print('openjdk version "21.0.1"')
 elif name == "java" and "-jar" in args and os.environ.get("JAVA_ENV_LOG"):
-    pathlib.Path(os.environ["JAVA_ENV_LOG"]).write_text(json.dumps({"home": os.environ["HOME"], "args": args}))
+    pathlib.Path(os.environ["JAVA_ENV_LOG"]).write_text(json.dumps({"home": os.environ["HOME"], "args": args, "wordlist": os.environ.get("EWAVE_WORDLIST")}))
 elif name == "javac": print("javac 21.0.1")
 elif name == "sudo":
     if os.environ.get("DENY_SUDO"): sys.exit(1)
@@ -65,6 +65,7 @@ elif name == "nmcli" and args[:2] == ["-g", "GENERAL.CONNECTION"]:
     print(os.environ.get("INITIAL_CONNECTION", ""))
 elif name == "mvn":
     if os.environ.get("FAIL_BUILD"): sys.exit(1)
+    if os.environ.get("FAIL_ON_MVN_WORDLIST") and os.environ.get("EWAVE_WORDLIST"): sys.exit(1)
     pathlib.Path("target/ewave-0.1.0-SNAPSHOT.jar").touch()
 elif name == "node":
     if os.environ.get("FAIL_FRONTEND"):
@@ -81,6 +82,7 @@ elif name == "node":
         self.env = dict(os.environ, PATH=str(binaries) + os.pathsep + os.environ["PATH"],
                         COMMAND_LOG=str(self.log), TMPDIR=str(self.root))
         self.env.pop("JAVA_HOME", None)
+        self.env.pop("EWAVE_WORDLIST", None)
 
     def run_launcher(self, *args, input=""):
         return subprocess.run([str(self.root / "ewave"), *args], input=input,
@@ -141,7 +143,7 @@ elif name == "node":
         restore_nm = ["nmcli", "device", "set", "lab0mon", "managed", "yes"]
         java = next(c for c in commands if c[0] == "java" and "-jar" in c)
         elevated = next(c for c in commands if c[0] == "sudo" and any("java" in arg for arg in c))
-        self.assertEqual(["sudo", "-H", "--preserve-env=JAVA_TOOL_OPTIONS", "--",
+        self.assertEqual(["sudo", "-H", "--preserve-env=JAVA_TOOL_OPTIONS,EWAVE_WORDLIST", "--",
                           str(self.root / "bin/java"), "-Drf.userHome=" + self.env["HOME"], "-jar"], elevated[:7])
         self.assertLess(commands.index(["mvn", "package"]), commands.index(release))
         self.assertLess(commands.index(release), commands.index(down))
@@ -169,6 +171,31 @@ elif name == "node":
         self.assertEqual(self.env["FAKE_ROOT_HOME"], launched["home"])
         self.assertIn("-Drf.userHome=" + self.env["HOME"], launched["args"])
         self.assertEqual("-jar", launched["args"][1])
+
+    @unittest.skipIf(os.geteuid() == 0, "Root invocation bypasses sudo")
+    def test_default_lab_wordlist_is_auto_exported_and_respects_override(self):
+        self.env["HOME"] = str(self.root / "operator home")
+        self.env["FAKE_ROOT_HOME"] = str(self.root / "root home")
+        self.env["JAVA_ENV_LOG"] = str(self.root / "java-env.json")
+        self.env["INITIAL_MODE"] = "monitor"
+        self.env["IW_DEV_LIST"] = "phy#0\n\tInterface lab0mon\n\t\ttype monitor\n"
+        default_wordlist = self.root / "operator home/.local/share/ewave/lab-wordlist.txt"
+        default_wordlist.parent.mkdir(parents=True)
+        default_wordlist.write_text("ewavelab123\n")
+
+        result = self.run_launcher(input="1\n1\n")
+        self.assertEqual(0, result.returncode, result.stderr)
+        launched = json.loads(Path(self.env["JAVA_ENV_LOG"]).read_text())
+        self.assertEqual(str(default_wordlist), launched["wordlist"])
+
+        custom_wordlist = str(self.root / "custom.txt")
+        self.env["EWAVE_WORDLIST"] = custom_wordlist
+        self.env["FAIL_ON_MVN_WORDLIST"] = "1"
+        (self.root / "target/ewave-0.1.0-SNAPSHOT.jar").unlink()
+        result = self.run_launcher(input="1\n1\n")
+        self.assertEqual(0, result.returncode, result.stderr)
+        launched = json.loads(Path(self.env["JAVA_ENV_LOG"]).read_text())
+        self.assertEqual(custom_wordlist, launched["wordlist"])
 
     def test_live_wifi_preserves_original_monitor_mode_on_exit(self):
         self.env["INITIAL_MODE"] = "monitor"

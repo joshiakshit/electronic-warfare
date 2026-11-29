@@ -103,7 +103,8 @@ public final class RadioStatus {
         Path interfaces = Path.of("/sys/class/net");
         if (Files.notExists(interfaces)) return List.of();
         try (var entries = Files.list(interfaces)) {
-            return entries.map(entry -> entry.getFileName().toString())
+            return entries.filter(entry -> Files.isDirectory(entry.resolve("phy80211")))
+                    .map(entry -> entry.getFileName().toString())
                     .filter(name -> {
                         Settings settings = read(name);
                         return settings != null && "monitor".equals(settings.interfaceType());

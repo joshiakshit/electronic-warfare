@@ -56,6 +56,12 @@ class StructuralDeviceClassifierTest {
         assertEquals(new StructuralDeviceClassifier.Classification("Phone / Mobile Client", null, 0.52,
                 "RADIO_CAPABILITY_HEURISTIC"), classify(Role.CLIENT, new Element(255, he), transition));
 
+        byte[] vht = new byte[12];
+        vht[4] = (byte) 0xfc;
+        vht[5] = (byte) 0xff;
+        assertEquals(new StructuralDeviceClassifier.Classification("Phone / Mobile Client", null, 0.52,
+                "RADIO_CAPABILITY_HEURISTIC"), classify(Role.CLIENT, new Element(191, vht), transition));
+
         assertEquals("Mobile Hotspot", classify(Role.AP).family());
         assertEquals("Access Point", classify(Role.AP, new Element(54, new byte[]{1, 2, 3})).family());
     }

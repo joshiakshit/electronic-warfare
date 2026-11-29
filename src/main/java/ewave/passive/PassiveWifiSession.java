@@ -162,7 +162,8 @@ public final class PassiveWifiSession {
                 : List.of();
         if (Objects.equals(bssids, next)) return false;
         bssids = next;
-        neighborhoodProbes = Boolean.parseBoolean(System.getProperty("rf.neighborhoodProbes", Boolean.toString(next.isEmpty())));
+        boolean defaultNeighborhood = next.isEmpty() || commandLineBssids.isEmpty();
+        neighborhoodProbes = Boolean.parseBoolean(System.getProperty("rf.neighborhoodProbes", Boolean.toString(defaultNeighborhood)));
         inventory.clear();
         topology.clear();
         audit.clear();

@@ -4,12 +4,14 @@ import App, { records, ReportErrorNotice, SpotterReport, Summary } from './ui';
 import { Overview } from './Overview';
 import { AccessPointEvidence, ChannelChart, ObservationReport } from './ObservationReport';
 import { ProbeAnalytics } from './ProbeAnalytics';
-import { hiddenNameRow, observationKey } from './observations';
-import { OperationHistoryPanel, ResultView } from './Ops';
+import { hiddenNameRow, observationKey, observationValue } from './observations';
+import { OperationHistoryPanel, Ops, ResultView } from './Ops';
 import { ProfilerEvidence } from './ProfilerEvidence';
 import { ManagementEvidence } from './FrameEvidence';
 import { Sniper } from './Sniper';
 import { SpotterTopology } from './SpotterTopology';
+import { filterSelectOptions, SearchableSelect } from './SearchableSelect';
+import { InspectorVisuals, OverviewPipeline, OverviewVisuals, ProfilerVisuals } from './Visualizations';
 import type { InspectorAccessPoint, SniperMove, SniperRun, SpotterObservations, TrackerReport } from './api';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -108,6 +110,15 @@ it('renders Sniper warnings, affiliated links and readable channel move history'
   expect(html).toMatch(/<button class="text-button" type="button">Follow link<\/button>/);
 });
 
+it('renders Radio status when Sniper is paused for Lab Ops', () => {
+  const html = renderToStaticMarkup(<Sniper data={{ available: true, run: {
+    id: 'run-id', state: 'LOCKED', startedAt: 1700000000000, lockedApId: 'ap-current',
+    lockedChannel: 6, lockedFrequencyMhz: 2437, opsPaused: true,
+  } }} onChanged={vi.fn()} />);
+  expect(html).toContain('Radio status');
+  expect(html).toContain('Paused for Lab Ops');
+});
+
 it('renders advertised management and security modes from frame evidence', () => {
   const html = renderToStaticMarkup(<ManagementEvidence modes={['OWE (Enhanced Open)']}
     features={{ neighborReport: true, bssTransition: true, fastTransition: true, extendedCapabilitiesHex: '000008' }} />);
@@ -168,7 +179,7 @@ it('renders De-cloaker activity, exposure counts, chattiness and side-channel me
     directedPerAddress: { 0: 3, 1: 0, '2-3': 3, '4-9': 2, '10+': 0 },
   }} />);
   for (const value of ['Probe requests', 'Directed / Short-SSID', 'Distinct networks', 'Randomized MACs',
-    'Signature collapse', '8 → 3', '2 correlated clusters', '75%', '25% globally administered', '20% WPS UUID-E',
+    'Signature collapse', '6 → 3', '2 correlated clusters', '75%', '25% globally administered', '20% WPS UUID-E',
     '4 distinct UUIDs', '1 across MACs', '25% Passpoint', '5 probes with P2P device names', 'sender-opaque',
     'Lab &lt;Phone&gt;', '10-Minute Probe Activity', '4 probes', 'Exposure Category Breakdown', 'Short-SSID hash',
     'PNL Chattiness Histogram', '10+ networks']) expect(html).toContain(value);
@@ -210,8 +221,8 @@ it('renders Whistleblower reveal evidence before the selected access point secur
   const render = (selected: typeof owe) => renderToStaticMarkup(<ObservationReport kind="hidden" rows={rows}
     running={false} stale={false} initialSelectedKey={observationKey('hidden', selected)} />);
   const html = render(owe);
-  for (const label of ['OWE transition element', 'Confirmed association', 'AP-authoritative', 'Null-padded (16 bytes)',
-    'Public Wi-Fi, Guest Wi-Fi', 'Still hidden', 'Mesh · Lab mesh', 'Mesh guest', 'Advertised security', 'CCMP-128',
+  for (const label of ['OWE transition element', 'AP-authoritative', 'Null-padded (16 bytes)',
+    'Public Wi-Fi, Guest Wi-Fi', 'Still hidden', 'Advertised security', 'CCMP-128',
     'OWE (Enhanced Open)', '802.11k', '802.11v', '802.11r', '-49 dBm', '42 dB', 'AP-reported stations']) {
     expect(html).toContain(label);
   }
@@ -340,9 +351,12 @@ it('renders Spotter topology labels and distinguishes historical wires', () => {
   expect(html).toContain('Phone · Apple');
   expect(html).toContain('Client · Randomized');
   expect(html).toContain('<code>client-b</code>');
-  expect(html).toContain('topology-wire data" title="Active"');
-  expect(html).toContain('topology-wire association historical" title="Roamed to another AP"');
-  expect(html).toContain('topology-wire other historical" title="Disconnected"');
+  expect(html).toContain('topology-wire data');
+  expect(html).toContain('<title>Active</title>');
+  expect(html).toContain('topology-wire association historical');
+  expect(html).toContain('<title>Roamed to another AP</title>');
+  expect(html).toContain('topology-wire other historical');
+  expect(html).toContain('<title>Disconnected</title>');
   expect(html).toContain('href="#spotter-mesh">Backhaul links (1)');
   for (const tag of ['MBSSID', 'MLD', 'Co-hosted', 'ESS']) expect(html).toContain(`>${tag}<`);
 });
@@ -355,6 +369,37 @@ it('treats Spotter links in older reports as active and renders missing optional
   expect(html).toContain('>Active<');
   expect(html).toContain('<code>client-a</code>');
   expect(html).not.toContain('Mesh / WDS Backhaul Links');
+});
+
+it('floats APs with active clients to the top of the Spotter table and sorts Topology AP options by SSID', () => {
+  const busyHtml = renderToStaticMarkup(<SpotterReport
+    accessPoints={[
+      { bssid: 'ap-empty', ssid: 'AAA Neighbor', lastSeen: spotterTime },
+      { bssid: 'ap-hist', ssid: 'Hist AP', lastSeen: spotterTime - 10 },
+      { bssid: 'ap-active', ssid: 'ZZZ Lab', lastSeen: spotterTime - 100 },
+    ]}
+    edges={[
+      { clientId: 'client-1', bssid: 'ap-active', state: 'ACTIVE', source: 'DATA', evidenceCount: 4, firstSeen: spotterTime - 1, lastSeen: spotterTime },
+      { clientId: 'client-2', bssid: 'ap-hist', state: 'DISCONNECTED', source: 'ASSOC', evidenceCount: 1, firstSeen: spotterTime - 2, lastSeen: spotterTime - 1 },
+    ]}
+    running={false} stale={false} />);
+  expect(busyHtml.indexOf('ZZZ Lab')).toBeLessThan(busyHtml.indexOf('Hist AP'));
+  expect(busyHtml.indexOf('Hist AP')).toBeLessThan(busyHtml.indexOf('AAA Neighbor'));
+
+  const boundedTopology = renderToStaticMarkup(<SpotterTopology
+    accessPoints={[
+      { bssid: 'ap-1', ssid: 'Zeta' },
+      { bssid: 'ap-2', ssid: 'Alpha' },
+      { bssid: 'ap-3', ssid: 'Beta' },
+      { bssid: 'ap-4', ssid: 'Gamma' },
+      { bssid: 'ap-5', ssid: 'Delta' },
+      { bssid: 'ap-6', ssid: 'Epsilon' },
+      { bssid: 'ap-7', ssid: '' },
+    ]}
+    edges={[]} selected={null} onSelect={vi.fn()} />);
+  const apGroup = boundedTopology.match(/data-group="Access points">.*?<\/div><\/div>/)?.[0] ?? boundedTopology;
+  expect(apGroup.indexOf('Alpha</span>')).toBeLessThan(apGroup.indexOf('Beta</span>'));
+  expect(apGroup.indexOf('Zeta</span>')).toBeLessThan(apGroup.indexOf('ap-7'));
 });
 
 it.each([
@@ -529,10 +574,13 @@ it('renders live handshake progress steps, verifiable partial results, PMKID cap
 
 it('renders Passive to Ops launch buttons only for live actionable rows', () => {
   const hiddenRow = hiddenNameRow({
-    bssid: 'wifi:hidden-1', ssid: null, ssidHidden: true, channel: 6, frequencyMhz: 2437,
+    bssid: 'wifi:hidden-1', ssid: null, ssidHidden: true, channel: 6, frequencyMhz: 2437, clients: ['wifi:client-1'],
+  });
+  const clientlessHiddenRow = hiddenNameRow({
+    bssid: 'wifi:hidden-0', ssid: null, ssidHidden: true, channel: 6, frequencyMhz: 2437, clients: [],
   });
   const revealedRow = hiddenNameRow({
-    bssid: 'wifi:hidden-2', ssid: 'RevealedNet', ssidHidden: true, channel: 6, frequencyMhz: 2437,
+    bssid: 'wifi:hidden-2', ssid: 'RevealedNet', ssidHidden: true, channel: 6, frequencyMhz: 2437, clients: ['wifi:client-1'],
   });
 
   const liveHidden = renderToStaticMarkup(
@@ -540,6 +588,12 @@ it('renders Passive to Ops launch buttons only for live actionable rows', () => 
       initialSelectedKey={observationKey('hidden', hiddenRow)} onOpenInOps={() => {}} />,
   );
   expect(liveHidden).toContain('Uncloak in Ops');
+
+  const clientlessHidden = renderToStaticMarkup(
+    <ObservationReport kind="hidden" rows={[clientlessHiddenRow]} running={false} stale={false}
+      initialSelectedKey={observationKey('hidden', clientlessHiddenRow)} onOpenInOps={() => {}} />,
+  );
+  expect(clientlessHidden).not.toContain('Uncloak in Ops');
 
   const archivedHidden = renderToStaticMarkup(
     <ObservationReport kind="hidden" rows={[hiddenRow]} archived running={false} stale={false}
@@ -559,4 +613,141 @@ it('renders Passive to Ops launch buttons only for live actionable rows', () => 
       initialSelectedKey={observationKey('aps', inspectorAp)} onOpenInOps={() => {}} />,
   );
   expect(liveInspector).toContain('Open in Ops');
+});
+
+it('sorts Inspector, Whistleblower, and Profiler rows by severity, RSSI, and enrolled priority', () => {
+  const inspectorRows = records({
+    accessPoints: [
+      { bssid: 'ap-far', ssid: 'Neighbor', rssiMedian: -80 },
+      { bssid: 'ap-near', ssid: 'Lab', rssiMedian: -38, securityFindings: [{ code: 'PMF_DISABLED', severity: 'LOW', summary: 'No PMF' }] },
+      { bssid: 'ap-rogue', ssid: 'Evil', rssiMedian: -55, securityFindings: [{ code: 'ESS_SECURITY_DOWNGRADE', severity: 'HIGH', summary: 'Rogue' }] },
+    ],
+  }, 'aps');
+  expect(inspectorRows.map(row => row.bssid)).toEqual(['ap-rogue', 'ap-near', 'ap-far']);
+
+  const hiddenRows = records({
+    accessPoints: [
+      { bssid: 'h-far', rssiMedian: -85, clients: ['c1'] },
+      { bssid: 'h-none', clients: [] },
+      { bssid: 'h-near', rssiMedian: -42, clients: [] },
+    ],
+  }, 'hidden');
+  expect(hiddenRows.map(row => row.bssid)).toEqual(['h-near', 'h-far', 'h-none']);
+
+  const profilerRows = records({
+    devices: [
+      { id: 'dev-strong', rssiMedian: -35, lastSeen: 100 },
+      { id: 'dev-linked', rssiMedian: -65, associatedAp: { apId: 'ap-1' }, lastSeen: 90 },
+      { id: 'dev-enrolled', enrolledLabel: 'Lab Phone', rssiMedian: -75, lastSeen: 80 },
+    ],
+  }, 'inventory');
+  expect(profilerRows.map(row => row.id)).toEqual(['dev-enrolled', 'dev-linked', 'dev-strong']);
+});
+
+it('handles P1 Profiler, Tracker, Lookout, and Inspector UX polish and Ops handoffs', () => {
+  const unenrolledHtml = renderToStaticMarkup(
+    <ProfilerEvidence observedId="dev-1" detail={{ signalHistory: [], fingerprints: [] }} />,
+  );
+  expect(unenrolledHtml).toContain('Enroll this device in My Network to inspect and save fingerprint observations.');
+
+  expect(observationValue('rssiChange', { fromRssiDbm: -60, toRssiDbm: null })).toBe('-60 dBm → —');
+  expect(observationValue('rssiChange', { fromRssiDbm: null, toRssiDbm: -55 })).toBe('— → -55 dBm');
+  expect(observationValue('score', { score: 0.83421 })).toBe('0.83');
+
+  const openAp = { bssid: 'wifi:open-1', ssid: 'OpenGuest', security: 'Open', channel: 1, frequencyMhz: 2412 };
+  expect(renderToStaticMarkup(
+    <ObservationReport kind="aps" rows={[openAp]} running={false} stale={false}
+      initialSelectedKey={observationKey('aps', openAp)} onOpenInOps={() => {}} />,
+  )).toContain('Open in Ops');
+
+  const connectedDevice = { id: 'dev-conn', associatedAp: { apId: 'wifi:ap-1', ssid: 'Lab', channel: 6, frequencyMhz: 2437 } };
+  expect(renderToStaticMarkup(
+    <ObservationReport kind="inventory" rows={[connectedDevice]} running={false} stale={false}
+      initialSelectedKey={observationKey('inventory', connectedDevice)} onOpenInOps={() => {}} />,
+  )).toContain('Open in Ops');
+
+  const roamRow = { clientId: 'dev-1', fromBssid: 'ap-1', toBssid: 'ap-2', toChannel: 36, time: 1700000000000, method: 'DATA_SWITCH', transitionType: 'ESS_SWITCH' };
+  expect(renderToStaticMarkup(
+    <ObservationReport kind="roams" rows={[roamRow]} running={false} stale={false}
+      initialSelectedKey={observationKey('roams', roamRow)} onOpenInOps={() => {}} />,
+  )).toContain('Open in Ops');
+
+  const essSummary = renderToStaticMarkup(
+    <Summary kind="roams" data={{ btmRejections: [] }} rows={[roamRow]} />,
+  );
+  expect(essSummary).toContain('Spatial / Band / ESS');
+  expect(essSummary).toContain('0 / 0 / 1');
+
+  const verifyHtml = renderToStaticMarkup(
+    <ResultView operation="handshake-verify" result={null}
+      status={{ running: true, stage: 'Verifying PSK…', beaconSeen: false, observedMessages: [] }} />,
+  );
+  expect(verifyHtml).not.toContain('Handshake progress');
+  expect(verifyHtml).not.toContain('>M1<');
+  expect(verifyHtml).toContain('aria-label="Operation progress"');
+  expect(verifyHtml).toContain('ops-stepper-item active');
+  expect(verifyHtml).toContain('Verify PSK');
+
+  const opsHtml = renderToStaticMarkup(<Ops status={{ operationsEnabled: true }} />);
+  for (const label of ['Disruption &amp; Reveal', 'WPA2 Key Audit', 'Rogue AP &amp; RF Stress', '4-Way Handshake', 'Clientless PMKID']) {
+    expect(opsHtml).toContain(label);
+  }
+});
+
+it('renders editorial navigation, overview pipeline diagrams, and inspector/profiler visualizations', () => {
+  vi.stubGlobal('location', { pathname: '/overview' });
+  const appHtml = renderToStaticMarkup(<App initialTheme="obsidian" />);
+  for (const label of ['Capture status', 'Passive Shield', 'Lookout', 'Mission Control', 'Workflow pipeline', 'Lab Ops']) {
+    expect(appHtml).toContain(label);
+  }
+
+  const topology = {
+    accessPoints: [
+      { bssid: 'ap-1', ssid: 'Campus-WPA3', channel: 36, frequencyMhz: 5180, band: '5 GHz', rssiMedian: -48,
+        advertisedSecurity: [{ protocol: 'RSN', authentication: ['SAE'] }],
+        apRadio: { wifiGeneration: 'Wi-Fi 6', operatingWidthMhz: 80, maxWidthMhz: 80, spatialStreams: 2 } },
+      { bssid: 'ap-2', ssid: 'Guest-Open', channel: 6, frequencyMhz: 2437, band: '2.4 GHz', security: 'Open', rssiMedian: -65,
+        securityFindings: [{ code: 'UNENCRYPTED_OPEN', severity: 'HIGH', summary: 'Open network' }] },
+    ],
+    edges: [{ clientId: 'dev-1', bssid: 'ap-1', state: 'ACTIVE', source: 'DATA', evidenceCount: 2, firstSeen: 1, lastSeen: 2 }],
+    devices: [{ id: 'dev-1', classLabel: 'Phone', locallyAdministered: true }],
+    roams: [],
+  } as any;
+
+  const pipelineHtml = renderToStaticMarkup(
+    <OverviewPipeline topology={topology} health={{ decoded: 1200, mode: 'scan', source: 'wlo1', running: true, rejected: 0, unsupported: 0, truncated: 0 }} probes={45} onNavigate={vi.fn()} />,
+  );
+  for (const text of ['Sense &amp; Map', 'Audit &amp; Expose', 'Profile &amp; Track', 'Lab Verification', '2 APs · 1 links']) {
+    expect(pipelineHtml).toContain(text);
+  }
+
+  const overviewVizHtml = renderToStaticMarkup(<OverviewVisuals topology={topology} onNavigate={vi.fn()} />);
+  expect(overviewVizHtml).toContain('Security posture mix');
+  expect(overviewVizHtml).toContain('Spectrum &amp; signal distribution');
+  expect(overviewVizHtml).toContain('WPA3 / SAE');
+
+  const inspectorVizHtml = renderToStaticMarkup(<InspectorVisuals rows={topology.accessPoints} />);
+  expect(inspectorVizHtml).toContain('Channel occupancy &amp; risk lobes');
+  expect(inspectorVizHtml).toContain('Risk &amp; generation breakdown');
+  expect(inspectorVizHtml).toContain('spectrum-svg');
+
+  const profilerVizHtml = renderToStaticMarkup(<ProfilerVisuals rows={[
+    { id: 'dev-1', classLabel: 'Phone', locallyAdministered: true, inferredCorrelation: { id: 'cluster-1' } },
+    { id: 'dev-2', vendor: 'TP-Link', locallyAdministered: false },
+  ]} />);
+  expect(profilerVizHtml).toContain('Device fleet breakdown');
+  expect(profilerVizHtml).toContain('MAC randomization &amp; correlation');
+  expect(profilerVizHtml).toContain('Correlated clusters');
+
+  const selectOptions = [
+    { value: 'ap-1', label: 'TP-Link_Lab', detail: 'aa:bb:cc:11:22:33 · CH 36 · -42 dBm', group: 'Access points' },
+    { value: 'ap-2', label: 'NeighborNet', detail: 'dd:ee:ff:44:55:66 · CH 6 · -78 dBm', group: 'Access points' },
+  ];
+  expect(filterSelectOptions(selectOptions, 'tp-link 36').map(o => o.value)).toEqual(['ap-1']);
+  expect(filterSelectOptions(selectOptions, 'ff:44').map(o => o.value)).toEqual(['ap-2']);
+  const selectHtml = renderToStaticMarkup(
+    <SearchableSelect value="ap-1" options={selectOptions} emptyOptionLabel="None" onChange={vi.fn()} />,
+  );
+  expect(selectHtml).toContain('TP-Link_Lab');
+  expect(selectHtml).toContain('Clear selection');
 });

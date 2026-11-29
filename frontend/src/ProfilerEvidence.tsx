@@ -3,7 +3,9 @@ import { send, type DeviceProfileContext, type DeviceProfileDetail, type Fingerp
 import { associatedApLabel, chronologicalSignal, classificationBasisLabel, date, frameName } from './observations';
 import { RadioFrameEvidence } from './FrameEvidence';
 
-export function ProfilerEvidence({ detail, observedId }: { detail: DeviceProfileDetail; observedId: string }) {
+export function ProfilerEvidence({ detail, observedId, onSaved }: {
+  detail: DeviceProfileDetail; observedId: string; onSaved?: () => void;
+}) {
   const signal = chronologicalSignal(detail.signalHistory ?? []);
   const fingerprints = detail.fingerprints ?? [];
   return (
@@ -41,11 +43,13 @@ export function ProfilerEvidence({ detail, observedId }: { detail: DeviceProfile
                     {fingerprint.bandCohort && <div><dt>Band-invariant cohort</dt><dd><code>{fingerprint.bandCohort}</code></dd></div>}
                   </dl>
                 ) : null}
-                <SaveFingerprint observedId={observedId} observation={fingerprint} />
+                <SaveFingerprint observedId={observedId} observation={fingerprint} onSaved={onSaved} />
               </li>
             ))}
           </ul>
-        ) : <p className="evidence-empty">No retained fingerprint observations.</p>}
+        ) : <p className="evidence-empty">{detail.enrolledLabel
+          ? 'No retained fingerprint observations.'
+          : 'Enroll this device in My Network to inspect and save fingerprint observations.'}</p>}
       </section>
     </>
   );
@@ -98,7 +102,9 @@ function CorrelationEvidence({ cluster }: { cluster: ProbeCorrelation }) {
   </section>;
 }
 
-function SaveFingerprint({ observedId, observation }: { observedId: string; observation: FingerprintObservation }) {
+function SaveFingerprint({ observedId, observation, onSaved }: {
+  observedId: string; observation: FingerprintObservation; onSaved?: () => void;
+}) {
   const [open, setOpen] = useState(false);
   const [family, setFamily] = useState('');
   const [osHint, setOsHint] = useState('');
@@ -116,6 +122,7 @@ function SaveFingerprint({ observedId, observation }: { observedId: string; obse
       });
       setSaved(true);
       setOpen(false);
+      onSaved?.();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'Could not save the sample');
     } finally {

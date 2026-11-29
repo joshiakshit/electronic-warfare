@@ -494,14 +494,15 @@ public final class HandshakeAnalyzer {
         }
 
         private synchronized void append(char[] value, int size) {
+            String stripped = ANSI.matcher(new String(value, 0, size)).replaceAll("");
             String plain = ANSI.matcher(carry + new String(value, 0, size)).replaceAll("");
             var found = KEY.matcher(plain);
             if (found.find()) key = found.group(1);
             keyNotFound |= plain.contains("KEY NOT FOUND");
             carry = plain.substring(Math.max(0, plain.length() - 2048));
             int remaining = Math.max(0, limit - buffer.length());
-            buffer.append(value, 0, Math.min(remaining, size));
-            if (size > remaining && !truncated) {
+            buffer.append(stripped, 0, Math.min(remaining, stripped.length()));
+            if (stripped.length() > remaining && !truncated) {
                 buffer.append("\n[Output truncated at 1 MiB]\n");
                 truncated = true;
             }

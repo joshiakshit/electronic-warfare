@@ -4,10 +4,10 @@ const hiddenContextFields = ['revealConfidenceLabel', 'concealment', 'hiddenRole
 
 const tableFields: Record<string, string[]> = {
   aps: ['ssid', 'vendor', 'channel', 'wifiGeneration', 'security', 'findingsSummary', 'rssiMedian'],
-  hidden: ['observedName', 'nameStatus', 'revealFrame', 'revealedAt', ...hiddenContextFields],
+  hidden: ['observedName', 'nameStatus', 'channel', 'rssiMedian', 'observedClientCount', 'revealFrame'],
   edges: ['clientId', 'bssid', 'state', 'source', 'evidenceCount', 'controlFrames', 'lastSeen'],
   roams: ['time', 'fromBssid', 'toBssid', 'transitionType', 'rssiChange', 'method'],
-  inventory: ['id', 'classLabel', 'classConfidence', 'associatedAp', 'lastSeen', 'inferredCorrelation'],
+  inventory: ['id', 'role', 'classLabel', 'classConfidence', 'rssiMedian', 'associatedAp', 'lastSeen', 'inferredCorrelation'],
   probes: ['name', 'exposure', 'source', 'deviceCount', 'lastSeen'],
   channels: ['channel', 'freqMhz', 'occupancyMean', 'sampleCount', 'estimatedAirtime', 'qbssUtilization', 'apCount', 'anomaly'],
   saved: ['startedAt', 'operationsEnabled'],
@@ -15,7 +15,7 @@ const tableFields: Record<string, string[]> = {
 
 const evidenceFields: Record<string, string[]> = {
   aps: ['bssid', 'channel', 'band', 'security', 'rssiMedian', 'lastSeen', 'stationCount', 'channelUtilization'],
-  hidden: ['nameStatus', 'revealFrame', 'revealedAt', ...hiddenContextFields, 'beaconObservedAt', 'bssid'],
+  hidden: ['nameStatus', 'observedClientCount', 'revealFrame', 'revealedAt', ...hiddenContextFields, 'beaconObservedAt', 'bssid'],
   edges: ['bssid', 'state', 'source', 'evidenceCount', 'controlFrames', 'associationSeen', 'firstSeen', 'lastSeen',
     'uplink', 'downlink', 'clientMldId'],
   roams: ['clientId', 'fromBssid', 'toBssid', 'transitionType', 'rssiChange', 'method', 'previousDwellMs', 'pingPong', 'btmSteered'],
@@ -66,6 +66,7 @@ const labels: Record<string, string> = {
   nameStatus: 'Name status',
   noIr: 'No initiation of radiation',
   nonWifiInterferenceSuspected: 'Non-Wi-Fi interference suspected',
+  observedClientCount: 'Observed clients',
   observedName: 'Network name',
   occupancyMean: 'Estimated occupancy',
   pingPong: 'Ping-pong',
@@ -95,7 +96,7 @@ const identityFields: Record<string, string[]> = {
   aps: ['bssid'],
   hidden: ['bssid'],
   edges: ['clientId', 'bssid'],
-  roams: ['clientId', 'fromBssid', 'toBssid', 'method', 'time'],
+  roams: ['clientId', 'fromBssid', 'toBssid', 'time'],
   probes: ['id'],
   channels: ['channel', 'freqMhz'],
   saved: ['startedAt'],
@@ -131,6 +132,7 @@ export function isIdentifier(key: string): boolean {
 }
 
 export function observationLabel(kind: string, key: string): string {
+  if (kind === 'aps' && key === 'bssid') return 'BSSID';
   if (kind === 'probes' && key === 'id') return 'Report ID';
   if (kind === 'probes' && key === 'source') return 'Probe source';
   return labels[key] ?? title(key);
@@ -229,6 +231,7 @@ export function hiddenNameRow(row: Json): Json {
   return {
     ...row,
     observedName,
+    observedClientCount: Array.isArray(row.clients) ? row.clients.length : 0,
     nameStatus: observedName || revealFrame ? 'Name observed' : 'Still hidden',
     revealFrame,
     revealedAt: revealFrame ? evidence?.observedAt ?? null : null,
@@ -413,7 +416,8 @@ export function observationValue(key: string, row: Json, compact = false): strin
     case 'rssiChange': {
       const { fromRssiDbm: from, toRssiDbm: to } = row;
       if (from == null && to == null) return '—';
-      if (from == null || to == null) return `${short(from)} → ${short(to)} dBm`;
+      if (from == null) return `— → ${to} dBm`;
+      if (to == null) return `${from} dBm → —`;
       const delta = to - from;
       return `${from} → ${to} dBm (${delta > 0 ? '+' : ''}${delta} dB)`;
     }
@@ -456,6 +460,7 @@ export function observationValue(key: string, row: Json, compact = false): strin
       const label = anomalyLabels[reason] ?? reason ?? 'Flagged';
       return value.activeNow === false ? `${label} · Recent` : label;
     }
+    case 'score': return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—';
     default: return typeof value === 'boolean' ? (value ? 'Yes' : 'No') : short(value);
   }
 }

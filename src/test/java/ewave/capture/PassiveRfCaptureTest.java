@@ -192,7 +192,7 @@ class PassiveRfCaptureTest {
             assertFalse(quiet.at("/channels/0/anomaly/activeNow").asBoolean(true));
             assertEquals(active.at("/recentAnomalies/0/detectedAt"), quiet.at("/recentAnomalies/0/detectedAt"));
 
-            var beaconFrames = new byte[50][];
+            var beaconFrames = new byte[80][];
             Arrays.fill(beaconFrames, withNoiseAndRate(beacon("001122334455", "Beacon Fixture"), -74, ""));
             writeTimedFrames(capture, false, beaconFrames);
             await(() -> {
@@ -214,16 +214,16 @@ class PassiveRfCaptureTest {
         var frame = Dot11FrameDecoder.decodeAny(beacon("001122334455", "Beacon Fixture"), 127, 0);
         var now = Instant.parse("2026-01-01T00:00:00Z");
         long second = TimeUnit.SECONDS.toNanos(1);
-        long interval = TimeUnit.MILLISECONDS.toNanos(20);
-        for (int index = 0; index < 49; index++) {
+        long interval = TimeUnit.MILLISECONDS.toNanos(10);
+        for (int index = 0; index < 79; index++) {
             assertFalse(anomalies.observeFrame(0, frame, index * interval));
         }
-        anomalies.update(0, null, 48 * interval, now.plusMillis(960));
-        assertNull(anomalies.onChannel(0, 48 * interval));
+        anomalies.update(0, null, 78 * interval, now.plusMillis(780));
+        assertNull(anomalies.onChannel(0, 78 * interval));
 
-        long crossing = 49 * interval;
+        long crossing = 79 * interval;
         assertTrue(anomalies.observeFrame(0, frame, crossing));
-        anomalies.update(0, null, crossing, now.plusMillis(980));
+        anomalies.update(0, null, crossing, now.plusMillis(790));
         var active = anomalies.onChannel(0, crossing);
         assertTrue(active.activeNow());
         assertEquals("BEACON_FLOOD", active.reason());
@@ -266,7 +266,7 @@ class PassiveRfCaptureTest {
         long second = TimeUnit.SECONDS.toNanos(1);
         var now = Instant.parse("2026-01-01T00:00:00Z");
         var flag = new AdaptiveScanner.AnomalyFlag(1, 3.2, now, "UNUSUAL_BURST");
-        for (int index = 0; index < 40; index++) anomalies.observeFrame(0, frame, 0);
+        for (int index = 0; index < 60; index++) anomalies.observeFrame(0, frame, 0);
         anomalies.update(0, flag, 0, now);
         assertEquals("BEACON_FLOOD", anomalies.onChannel(0, 0).floodType());
         anomalies.update(0, flag, second, now.plusSeconds(1));

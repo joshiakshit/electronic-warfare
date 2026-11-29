@@ -275,7 +275,7 @@ build() {
     compilerMajor=$(printf '%s\n' "$compilerVersion" | sed -nE 's/^javac ([0-9]+).*/\1/p')
     [[ "$compilerMajor" =~ ^[0-9]+$ ]] && (( compilerMajor >= 21 )) || die 'Building requires JDK 21 or newer. Check JAVA_HOME and PATH.'
     command -v mvn >/dev/null 2>&1 || die 'Maven is required to build. Install Maven, then rerun this command.'
-    (cd "$ROOT" && mvn package)
+    (cd "$ROOT" && unset EWAVE_WORDLIST && mvn package)
 }
 
 ensure_jar() {
@@ -286,7 +286,17 @@ ensure_jar() {
     fi
 }
 
+configure_default_wordlist() {
+    if [[ -z "${EWAVE_WORDLIST:-}" ]]; then
+        local default_wordlist="$HOME/.local/share/ewave/lab-wordlist.txt"
+        if [[ -f "$default_wordlist" && -r "$default_wordlist" ]]; then
+            export EWAVE_WORDLIST="$default_wordlist"
+        fi
+    fi
+}
+
 run_doctor() {
+    configure_default_wordlist
     printf 'Java: '; if (check_java); then java -version 2>&1 | head -n 1; fi
     printf 'OS: %s (live capture requires Linux)\n' "$(uname -s)"
     for tool in mvn javac tcpdump iw sudo npm; do
@@ -304,6 +314,11 @@ run_doctor() {
             printf '  Missing: %s\n' "$tool"
         fi
     done
+    if [[ -n "${EWAVE_WORDLIST:-}" ]]; then
+        printf 'Wordlist: %s\n' "$EWAVE_WORDLIST"
+    else
+        printf 'Wordlist: not set (create %s/.local/share/ewave/lab-wordlist.txt or set EWAVE_WORDLIST)\n' "$HOME"
+    fi
     printf 'Build: JDK 21+ and Maven. Replay: Java 21+. Live: Linux, tcpdump, capture permissions.\n'
     printf 'Ops: run a live session, then use the Ops console readiness strip. Set -Drf.wordlist=/path/to/wordlist for a default wordlist.\n'
     printf 'Frontend: cd frontend && npm install (required once for the web dashboard).\n'
@@ -318,6 +333,7 @@ run_live_session() {
     command -v tcpdump >/dev/null 2>&1 || die 'Live capture requires tcpdump on PATH.'
     command -v sudo >/dev/null 2>&1 || die 'Starting live capture requires sudo on PATH.'
     ensure_jar
+    configure_default_wordlist
     if prepare_monitor "$iface"; then
         :
     else
@@ -335,7 +351,7 @@ run_live_session() {
     if (( EUID == 0 )); then
         "$java_bin" -jar "$JAR" --iface "$iface" --adaptive || rc=$?
     else
-        sudo -H --preserve-env=JAVA_TOOL_OPTIONS -- "$java_bin" "-Drf.userHome=$HOME" -jar "$JAR" --iface "$iface" --adaptive || rc=$?
+        sudo -H --preserve-env=JAVA_TOOL_OPTIONS,EWAVE_WORDLIST -- "$java_bin" "-Drf.userHome=$HOME" -jar "$JAR" --iface "$iface" --adaptive || rc=$?
     fi
     return "$rc"
 }
@@ -344,6 +360,7 @@ run_replay_session() {
     local file=$1 rc=0
     [[ -f "$file" && -r "$file" ]] || die "Replay file is not readable: $file"
     ensure_jar
+    configure_default_wordlist
     trap cleanup_session EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
@@ -357,6 +374,7 @@ run_replay_session() {
 
 run_dashboard_session() {
     ensure_jar
+    configure_default_wordlist
     trap cleanup_session EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM

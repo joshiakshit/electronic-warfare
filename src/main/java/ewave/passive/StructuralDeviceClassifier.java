@@ -80,7 +80,7 @@ final class StructuralDeviceClassifier {
             if (bands.equals(List.of("2.4 GHz")) && "Wi-Fi 4".equals(caps.wifiGeneration())
                     && caps.spatialStreams() == 1 && caps.maxWidthMhz() == 20 && !roaming)
                 return new Classification("IoT / Embedded", null, 0.60, RADIO);
-            if (WifiInventory.rank(caps.wifiGeneration()) >= 5 && caps.spatialStreams() == 2 && roaming)
+            if (WifiInventory.rank(caps.wifiGeneration()) >= 4 && caps.spatialStreams() >= 1 && roaming)
                 return new Classification("Phone / Mobile Client", null, 0.52, RADIO);
         }
         if (role == Role.CLIENT && caps == null && dataRadioSeen) {

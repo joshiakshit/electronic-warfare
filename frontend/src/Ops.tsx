@@ -4,30 +4,28 @@ import {
   Activity, AlertTriangle, CheckCircle2, CircleStop, Play, Radio, RefreshCw, Shield, Wifi, XCircle,
 } from 'lucide-react';
 import type { Json } from './api';
+import { channelBand } from './observations';
 import {
   accessPointLabel, adoptBackendOperation, errorMessage, evilTwinAddressSummary, evilTwinChannelSupported,
-  formatHistoryDuration, isDfsChannel, isLocallyAdministeredMac, matchesTargetFilter, operationIsRunning,
-  operationReadiness, operationTabForActive, opsApi, parseSsidList, pmkidRequestBody, pmfDeauthWarning,
+  formatHistoryDuration, isDfsChannel, isLocallyAdministeredMac, operationIsRunning,
+  operationReadiness, operationSteps, operationTabForActive, opsApi, parseSsidList, pmkidRequestBody, pmfDeauthWarning,
   polledOperation, pskSuitabilityWarning, sortObservedAps, sortOpsTargets, startPath, targetLabel, toolSummary,
-  uncloakCandidates,
+  uncloakCandidates, WORKBENCHES, workbenchForOperation, workbenchReadiness,
   type ConnectedStation, type DhcpLease, type ExtractedPmkid, type LanHostsReport, type ObservedAp,
   type OperationHistoryEntry, type OperationTabId, type OpsCapabilities, type OpsLaunchIntent, type OpsStatus,
-  type OpsTarget,
+  type OpsStep, type OpsTarget, type WorkbenchId,
 } from './ops';
+import { SearchableSelect, type SelectOption } from './SearchableSelect';
 
 type OperationId = OperationTabId;
-type Operation = { id: OperationId; label: string; blurb: string; icon: typeof Shield };
-const OPERATIONS: Operation[] = [
-  { id: 'deauth', label: 'Deauthentication', blurb: 'Tune to a target AP and inject deauthentication frames.', icon: Radio },
-  { id: 'uncloak', label: 'Network name reveal', blurb: 'Force a hidden AP client to reconnect so its name can be observed.', icon: Wifi },
-  { id: 'handshake', label: 'Handshake capture', blurb: 'Capture a WPA handshake and verify it against a wordlist.', icon: Activity },
-  { id: 'pmkid', label: 'PMKID capture', blurb: 'Capture PMKID material and test it against a wordlist.', icon: Shield },
-  { id: 'beacon', label: 'Beacon flood', blurb: 'Transmit beacon frames for a chosen SSID and channel.', icon: Radio },
-  { id: 'evil-twin', label: 'Evil twin', blurb: 'Start an open AP, DHCP/DNS, and the local portal helper.', icon: Wifi },
-];
 const FIELD_LABELS: Record<string, string> = {
   deauth: 'deauthentication', uncloak: 'network name reveal', handshake: 'handshake capture',
   pmkid: 'PMKID capture', beacon: 'beacon flood', 'evil-twin': 'evil twin',
+};
+const WORKBENCH_ICONS: Record<WorkbenchId, typeof Shield> = {
+  disruption: Radio,
+  'key-audit': Shield,
+  'rf-stress': Wifi,
 };
 function numberIn(value: string, min: number, max: number) {
   if (value.trim() === '') return false;
@@ -43,9 +41,9 @@ export function Ops({ status, launchIntent }: {
   const [capabilitiesError, setCapabilitiesError] = useState('');
   const [targets, setTargets] = useState<OpsTarget[]>([]);
   const [observedAps, setObservedAps] = useState<ObservedAp[]>([]);
-  const [targetFilter, setTargetFilter] = useState('');
   const [lanHosts, setLanHosts] = useState<LanHostsReport | null>(null);
   const [showLanHosts, setShowLanHosts] = useState(false);
+  const [showTools, setShowTools] = useState(false);
   const [operation, setOperation] = useState<OperationId>('handshake');
   const [selectedTarget, setSelectedTarget] = useState('');
   const [selectedAp, setSelectedAp] = useState('');
@@ -66,6 +64,7 @@ export function Ops({ status, launchIntent }: {
   const [verifyWordlist, setVerifyWordlist] = useState('');
   const [verifyBssid, setVerifyBssid] = useState('');
   const [savingRecording, setSavingRecording] = useState(false);
+  const [finishing, setFinishing] = useState(false);
   const [savedRecordingMsg, setSavedRecordingMsg] = useState('');
   const [pmkidAp, setPmkidAp] = useState('');
   const [pmkidBssid, setPmkidBssid] = useState('');
@@ -93,6 +92,8 @@ export function Ops({ status, launchIntent }: {
   const statusEpoch = useRef(0);
   // Identifies the current start request so a superseded one cannot clear newer state.
   const runSequence = useRef(0);
+  // Prevents stale capability polls from overwriting newer activeOperationId state.
+  const capabilitiesEpoch = useRef(0);
 
   const stopUncloakWatch = useCallback(() => {
     if (uncloakTimer.current != null) {
@@ -104,10 +105,14 @@ export function Ops({ status, launchIntent }: {
   useEffect(() => stopUncloakWatch, [stopUncloakWatch]);
 
   const refreshCapabilities = useCallback(async () => {
+    const epoch = capabilitiesEpoch.current;
     try {
-      setCapabilities(await opsApi.capabilities());
+      const next = await opsApi.capabilities();
+      if (epoch !== capabilitiesEpoch.current) return;
+      setCapabilities(next);
       setCapabilitiesError('');
     } catch (failure) {
+      if (epoch !== capabilitiesEpoch.current) return;
       setCapabilities(null);
       setCapabilitiesError(status?.operationsEnabled === false
         ? 'Lab Ops requires a live capture session. Replay is analysis-only; start Live Wi-Fi with ./ewave.'
@@ -139,14 +144,22 @@ export function Ops({ status, launchIntent }: {
     };
   }, [refreshInventory, refreshLive, refreshCapabilities]);
 
+  const captureStatus = (capabilities?.capture?.status ?? {}) as Json;
+  const preferredMonitor = (typeof captureStatus.captureInterface === 'string' && captureStatus.captureInterface)
+    || capabilities?.monitorInterfaces[0] || '';
   useEffect(() => {
-    if (!capabilities || initialized.current) return;
-    initialized.current = true;
-    setWordlist(capabilities.wordlist.path ?? '');
-    setVerifyWordlist(capabilities.wordlist.path ?? '');
-    const captureStatus = (capabilities.capture?.status ?? {}) as Json;
-    setInterfaceName(capabilities.monitorInterfaces[0] || captureStatus.captureInterface || '');
-  }, [capabilities]);
+    if (!capabilities) return;
+    if (!initialized.current) {
+      initialized.current = true;
+      setWordlist(capabilities.wordlist.path ?? '');
+      setVerifyWordlist(capabilities.wordlist.path ?? '');
+      setInterfaceName(preferredMonitor);
+      return;
+    }
+    if (!interfaceName && preferredMonitor) {
+      setInterfaceName(preferredMonitor);
+    }
+  }, [capabilities, interfaceName, preferredMonitor]);
 
   const evidencedTargets = useMemo(
     () => sortOpsTargets(targets.filter(target => !!target.apBssid)),
@@ -160,25 +173,42 @@ export function Ops({ status, launchIntent }: {
     () => sortObservedAps(uncloakCandidates(observedAps)),
     [observedAps],
   );
-  const visibleTargets = useMemo(
-    () => evidencedTargets.filter(target => target.id === selectedTarget || matchesTargetFilter(targetFilter, [
-      target.apSsid, target.apBssid, target.mac, target.label, target.channel, target.lanIp,
-    ])),
-    [evidencedTargets, selectedTarget, targetFilter],
-  );
-  const visibleObservedAps = useMemo(
-    () => sortedObservedAps.filter(ap => ap.bssid === selectedAp || ap.bssid === pmkidAp || matchesTargetFilter(targetFilter, [
-      ap.ssid, ap.bssid, ap.channel, ap.band, ap.security,
-    ])),
-    [sortedObservedAps, selectedAp, pmkidAp, targetFilter],
-  );
-  const visibleHiddenAps = useMemo(
-    () => hiddenAps.filter(ap => ap.bssid === hiddenBssid || matchesTargetFilter(targetFilter, [
-      ap.bssid, ap.channel, ap.band, ap.security,
-    ])),
-    [hiddenAps, hiddenBssid, targetFilter],
-  );
   const parsedSsids = useMemo(() => parseSsidList(ssidListText), [ssidListText]);
+
+  const targetOptions = useMemo<SelectOption[]>(() => evidencedTargets.map(target => ({
+    value: target.id,
+    label: target.label || target.apSsid || target.mac,
+    detail: [
+      target.apSsid && target.label ? target.apSsid : null,
+      target.mac,
+      target.channel ? `CH ${target.channel}` : null,
+      typeof target.rssi === 'number' ? `${target.rssi} dBm` : null,
+    ].filter(Boolean).join(' · '),
+    searchText: [targetLabel(target), target.apBssid, target.lanIp].filter(Boolean).join(' '),
+  })), [evidencedTargets]);
+
+  const apOptions = useMemo<SelectOption[]>(() => sortedObservedAps.map(ap => ({
+    value: ap.bssid,
+    label: ap.ssid?.trim() || 'Hidden network',
+    detail: [
+      ap.channel ? `CH ${ap.channel}` : null,
+      typeof ap.rssiDbm === 'number' ? `${ap.rssiDbm} dBm` : null,
+      ap.security || null,
+      ap.bssid,
+    ].filter(Boolean).join(' · '),
+    searchText: [accessPointLabel(ap), ap.band].filter(Boolean).join(' '),
+  })), [sortedObservedAps]);
+
+  const hiddenApOptions = useMemo<SelectOption[]>(() => hiddenAps.map(ap => ({
+    value: ap.bssid,
+    label: ap.bssid,
+    detail: [
+      ap.channel ? `CH ${ap.channel}` : null,
+      typeof ap.rssiDbm === 'number' ? `${ap.rssiDbm} dBm` : null,
+      ap.security || null,
+    ].filter(Boolean).join(' · '),
+    searchText: accessPointLabel(ap),
+  })), [hiddenAps]);
 
   const applyIntentTarget = useCallback((intent: OpsLaunchIntent, liveTargets: OpsTarget[]) => {
     if (intent.tab === 'uncloak') {
@@ -234,11 +264,8 @@ export function Ops({ status, launchIntent }: {
       const intent = pendingLaunchIntent.current;
       pendingLaunchIntent.current = null;
       applyIntentTarget(intent, evidencedTargets);
-      return;
     }
-    if (pendingLaunchIntent.current) return;
-    if (selectedTarget && !evidencedTargets.some(target => target.id === selectedTarget)) setSelectedTarget('');
-  }, [evidencedTargets, observedAps.length, selectedTarget, applyIntentTarget]);
+  }, [evidencedTargets, observedAps.length, applyIntentTarget]);
 
   useEffect(() => {
     if (operation !== 'uncloak') return;
@@ -247,22 +274,27 @@ export function Ops({ status, launchIntent }: {
   }, [operation, hiddenBssid, hiddenAps]);
 
   const selectedTargetRow = evidencedTargets.find(target => target.id === selectedTarget);
-  useEffect(() => {
-    if (pendingLaunchIntent.current) return;
-    if (selectedAp && !observedAps.some(ap => ap.bssid === selectedAp)) setSelectedAp('');
-    if (pmkidAp && !observedAps.some(ap => ap.bssid === pmkidAp)) setPmkidAp('');
-  }, [observedAps, selectedAp, pmkidAp]);
 
   const selectedApRow = observedAps.find(ap => ap.bssid === selectedAp);
   const selectedPmkidApRow = observedAps.find(ap => ap.bssid === pmkidAp);
   const selectedHiddenRow = hiddenAps.find(ap => ap.bssid === hiddenBssid);
   const readiness = operationReadiness(capabilities, operation);
+  const activeWorkbenchId = workbenchForOperation(operation);
+  const currentWorkbench = WORKBENCHES.find(wb => wb.id === activeWorkbenchId) ?? WORKBENCHES[0];
   const isRunning = operationIsRunning(busy, active, operationStatus);
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !isRunning) {
+      setFinishing(false);
+      void refreshInventory();
+    }
+    wasRunning.current = isRunning;
+  }, [isRunning, refreshInventory]);
   const activeLabel = active === 'handshake-verify'
     ? 'PSK verification'
     : active === 'pmkid-verify'
       ? 'PMKID verification'
-      : OPERATIONS.find(item => item.id === active)?.label ?? active;
+      : WORKBENCHES.flatMap(wb => wb.operations).find(item => item.id === active)?.label ?? active;
   const pollOperation = polledOperation(active, busy, operationStatus);
 
   // Beacon and evil twin outlive their start request, and navigating away remounts
@@ -404,6 +436,7 @@ export function Ops({ status, launchIntent }: {
       setUncloakWatch(null);
     }
     setActive(activeId);
+    capabilitiesEpoch.current += 1;
     setCapabilities(prev => prev ? { ...prev, activeOperation: activeId, activeOperationId: null } : prev);
     try {
       const response = await opsApi.start(path, body);
@@ -464,6 +497,7 @@ export function Ops({ status, launchIntent }: {
   async function saveRecording() {
     if (!capFile.trim()) return;
     setSavingRecording(true);
+    setError('');
     setSavedRecordingMsg('');
     try {
       const rec = await opsApi.saveHandshakeRecording({ capFilePath: capFile.trim() });
@@ -472,6 +506,18 @@ export function Ops({ status, launchIntent }: {
       setError(errorMessage(failure));
     } finally {
       setSavingRecording(false);
+    }
+  }
+
+  async function finishEarly(kind: 'handshake' | 'pmkid') {
+    if (finishing) return;
+    setFinishing(true);
+    setError('');
+    try {
+      await (kind === 'handshake' ? opsApi.finishHandshake() : opsApi.finishPmkid());
+    } catch (failure) {
+      setError(errorMessage(failure));
+      setFinishing(false);
     }
   }
 
@@ -485,9 +531,19 @@ export function Ops({ status, launchIntent }: {
 
   async function stop() {
     stopping.current = true;
+    capabilitiesEpoch.current += 1;
     stopUncloakWatch();
+    let stoppedOk = false;
     try {
-      await opsApi.stop(capabilities?.activeOperationId);
+      try {
+        await opsApi.stop(capabilities?.activeOperationId);
+      } catch (firstFailure) {
+        if (!capabilities?.activeOperationId) throw firstFailure;
+        // If the cached operationId is stale (e.g. 409 mismatch), fall back to an unscoped stop
+        // so the operator can always halt a live RF transmission.
+        await opsApi.stop(null);
+      }
+      stoppedOk = true;
       statusEpoch.current += 1;
       setResult(null);
       if (active) {
@@ -500,7 +556,8 @@ export function Ops({ status, launchIntent }: {
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
-      setBusy(false);
+      stopping.current = false;
+      if (stoppedOk) setBusy(false);
       void refreshInventory();
     }
   }
@@ -528,7 +585,6 @@ export function Ops({ status, launchIntent }: {
     setActive(null);
   }
 
-  const captureStatus = (capabilities?.capture?.status ?? {}) as Json;
   const missing = capabilities?.operations.filter(item => !item.ready) ?? [];
   const ifaceAddress = evilTwinAddressSummary(capabilities?.interfaces, apInterface);
   const evilTwinHint = ifaceAddress.found
@@ -537,18 +593,33 @@ export function Ops({ status, launchIntent }: {
 
   return (
     <div className="ops-console">
-      <div className="ops-head">
-        <div className="ops-title">
-          <span className="ops-icon"><Shield size={24} /></span>
-          <div>
-            <h2>Lab operations</h2>
-            <p>Live control for the local backend. {capabilities ? toolSummary(capabilities) : 'Checking prerequisites…'}</p>
-          </div>
+      <div className="ops-topbar">
+        <div className="ops-topbar-left">
+          <span className={`ops-live ${isRunning ? 'running' : ''}`}>
+            <Activity size={13} />{isRunning ? `${activeLabel ?? 'Operation'} running` : 'Live ready'}
+          </span>
+          <span className="ops-topbar-summary">
+            {capabilities ? toolSummary(capabilities) : 'Checking prerequisites…'}
+          </span>
+          {capabilities && (
+            <>
+              <span className="ops-topbar-summary">
+                Tools: {capabilities.tools.filter(t => t.available).length}/{capabilities.tools.length}
+              </span>
+              <span className="ops-topbar-summary">
+                Wordlist: {capabilities.wordlist.available ? 'ready' : 'not set'}
+              </span>
+            </>
+          )}
         </div>
         <div className="ops-head-actions">
-          <span className={`ops-live ${isRunning ? 'running' : ''}`}>
-            <Activity size={14} />{isRunning ? `${activeLabel ?? 'Operation'} running` : 'Live ready'}
-          </span>
+          {capabilities && (
+            <button type="button" className="text-button ops-tools-toggle"
+                    aria-expanded={showTools || missing.length > 0}
+                    onClick={() => setShowTools(prev => !prev)}>
+              {showTools ? 'Hide tools' : 'Inspect tools'}
+            </button>
+          )}
           <button className="icon-btn" aria-label="Refresh Ops state" title="Refresh Ops state"
                   onClick={() => void refreshInventory()}>
             <RefreshCw size={15} />
@@ -571,23 +642,26 @@ export function Ops({ status, launchIntent }: {
             <Metric label="Capture" value={String(captureStatus.captureMode ?? 'idle')} />
             <Metric label="Active" value={capabilities.activeOperation ?? 'None'} />
           </div>
-          <div className="ops-tools">
-            {capabilities.tools.map(tool => (
-              <span key={tool.name} className={`ops-chip ${tool.available ? 'ok' : 'missing'}`}
-                    title={tool.path ?? 'Not found on PATH'}>
-                {tool.available ? <CheckCircle2 size={12} /> : <XCircle size={12} />}{tool.name}
-              </span>
-            ))}
-          </div>
-          <div className="ops-caches">
-            <span>AP cache: {capabilities.caches.accessPoints.available
-              ? `${capabilities.caches.accessPoints.entries} entries`
-              : 'optional, unavailable'}</span>
-            <span>LAN cache: {capabilities.caches.lanHosts.available
-              ? `${capabilities.caches.lanHosts.entries} entries`
-              : 'optional, unavailable'}</span>
-            <span>Wordlist: {capabilities.wordlist.available ? 'ready' : 'not set'}</span>
-          </div>
+          {(showTools || missing.length > 0) && (
+            <div className="ops-tools-panel">
+              <div className="ops-tools">
+                {capabilities.tools.map(tool => (
+                  <span key={tool.name} className={`ops-chip ${tool.available ? 'ok' : 'missing'}`}
+                        title={tool.path ?? 'Not found on PATH'}>
+                    {tool.available ? <CheckCircle2 size={12} /> : <XCircle size={12} />}{tool.name}
+                  </span>
+                ))}
+              </div>
+              <div className="ops-caches">
+                <span>AP cache: {capabilities.caches.accessPoints.available
+                  ? `${capabilities.caches.accessPoints.entries} entries`
+                  : 'optional, unavailable'}</span>
+                <span>LAN cache: {capabilities.caches.lanHosts.available
+                  ? `${capabilities.caches.lanHosts.entries} entries`
+                  : 'optional, unavailable'}</span>
+              </div>
+            </div>
+          )}
           {lanHosts?.available && lanHosts.hosts.length > 0 && (
             <div className="ops-lan-panel">
               <button type="button" className="ops-lan-toggle"
@@ -608,7 +682,7 @@ export function Ops({ status, launchIntent }: {
                           <td>{host.wirelessMatched ? `${host.apSsid || 'Observed AP'}${host.channel ? ` · CH ${host.channel}` : ''}` : 'No live match'}</td>
                           <td>
                             {host.targetId && (
-                              <button type="button" className="text-button" onClick={() => {
+                              <button type="button" className="text-button" disabled={isRunning} onClick={() => {
                                 setSelectedTarget(host.targetId!);
                                 setSelectedAp('');
                                 if (operation !== 'deauth' && operation !== 'handshake') setOperation('deauth');
@@ -633,17 +707,18 @@ export function Ops({ status, launchIntent }: {
       )}
 
       <div className="ops-grid">
-        <aside className="ops-ops">
-          {OPERATIONS.map(item => {
-            const row = operationReadiness(capabilities, item.id);
-            const Icon = item.icon;
+        <aside className="ops-ops" aria-label="Lab Ops workbenches">
+          {WORKBENCHES.map(wb => {
+            const wbReady = workbenchReadiness(capabilities, wb.id);
+            const Icon = WORKBENCH_ICONS[wb.id];
+            const selected = activeWorkbenchId === wb.id;
             return (
-              <button key={item.id} className={`ops-op ${operation === item.id ? 'active' : ''}`}
-                      disabled={isRunning} onClick={() => changeOperation(item.id)}>
+              <button key={wb.id} type="button" className={`ops-op ${selected ? 'active' : ''}`}
+                      disabled={isRunning} onClick={() => changeOperation(wb.operations[0].id)}>
                 <Icon size={18} />
-                <span className="ops-op-text"><b>{item.label}</b><small>{item.blurb}</small></span>
-                <span className={`ops-ready ${row?.ready ? 'ok' : row ? 'warn' : ''}`}>
-                  {row ? (row.ready ? 'Ready' : 'Missing tools') : '—'}
+                <span className="ops-op-text"><b>{wb.label}</b><small>{wb.blurb}</small></span>
+                <span className={`ops-ready ${wbReady.allReady ? 'ok' : !wbReady.anyReady && capabilities ? 'warn' : ''}`}>
+                  {capabilities ? `${wbReady.readyCount}/${wbReady.total} ready` : '—'}
                 </span>
               </button>
             );
@@ -652,47 +727,61 @@ export function Ops({ status, launchIntent }: {
 
         <section className="ops-work">
           <div className="ops-section-head">
-            <h3>{OPERATIONS.find(item => item.id === operation)?.label}</h3>
+            <h3>{currentWorkbench.label}</h3>
             {readiness && !readiness.ready && <span className="ops-warn">Missing {readiness.missing.join(', ')}</span>}
           </div>
-
-          {['deauth', 'handshake', 'uncloak', 'pmkid'].includes(operation) && (
-            <Field label="Filter targets & APs" hint="Sorted by strongest signal; type an SSID, BSSID, client, or channel.">
-              <input value={targetFilter} onChange={event => setTargetFilter(event.target.value)}
-                     placeholder="Filter e.g. EWAVE, CH 36…" />
-            </Field>
-          )}
+          <div className="ops-mode-switch" role="tablist" aria-label={`${currentWorkbench.label} mode`}>
+            {currentWorkbench.operations.map(mode => {
+              const modeReady = operationReadiness(capabilities, mode.id);
+              return (
+                <button key={mode.id} type="button" role="tab" aria-selected={operation === mode.id}
+                        className={operation === mode.id ? 'active' : ''}
+                        disabled={isRunning} onClick={() => changeOperation(mode.id)}>
+                  <span>{mode.label}</span>
+                  {modeReady && !modeReady.ready && <small className="ops-warn"> · Missing tools</small>}
+                </button>
+              );
+            })}
+          </div>
+          <p className="ops-shield-note">{currentWorkbench.shieldHint}</p>
 
           {(operation === 'deauth' || operation === 'handshake') && (
             <>
               <div className="ops-form-grid">
-                <Field label="Client target" hint="Live evidenced client and AP from passive capture.">
-                  <select value={selectedTarget} onChange={event => {
-                    const nextId = event.target.value;
-                    setSelectedTarget(nextId);
-                    if (nextId) {
-                      setSelectedAp('');
-                      const nextTarget = evidencedTargets.find(target => target.id === nextId);
-                      setAllowMacRotation(isLocallyAdministeredMac(nextTarget?.mac));
-                    } else {
-                      setAllowMacRotation(false);
-                    }
-                  }}>
-                    <option value="">Select a client target</option>
-                    {visibleTargets.map(target => <option key={target.id} value={target.id}>{targetLabel(target)}</option>)}
-                  </select>
+                <Field asDiv label="Client target" hint="Live evidenced client and AP from passive capture.">
+                  <SearchableSelect
+                    value={selectedTarget}
+                    emptyOptionLabel="None"
+                    searchPlaceholder="Search client, router SSID, MAC, channel…"
+                    ariaLabel="Client target"
+                    options={targetOptions}
+                    onChange={nextId => {
+                      setSelectedTarget(nextId);
+                      if (nextId) {
+                        setSelectedAp('');
+                        const nextTarget = evidencedTargets.find(target => target.id === nextId);
+                        setAllowMacRotation(isLocallyAdministeredMac(nextTarget?.mac));
+                      } else {
+                        setAllowMacRotation(false);
+                      }
+                    }}
+                  />
                 </Field>
-                <Field label="Access point" hint="Use an observed AP for broadcast deauth or an AP-only handshake.">
-                  <select value={selectedAp} onChange={event => {
-                    setSelectedAp(event.target.value);
-                    if (event.target.value) {
-                      setSelectedTarget('');
-                      setAllowMacRotation(false);
-                    }
-                  }}>
-                    <option value="">Select an observed AP</option>
-                    {visibleObservedAps.map(ap => <option key={ap.bssid} value={ap.bssid}>{accessPointLabel(ap)}</option>)}
-                  </select>
+                <Field asDiv label="Access point" hint="Use an observed AP for broadcast deauth or an AP-only handshake.">
+                  <SearchableSelect
+                    value={selectedAp}
+                    emptyOptionLabel="Select an observed AP"
+                    searchPlaceholder="Search router SSID, BSSID, channel…"
+                    ariaLabel="Access point"
+                    options={apOptions}
+                    onChange={nextAp => {
+                      setSelectedAp(nextAp);
+                      if (nextAp) {
+                        setSelectedTarget('');
+                        setAllowMacRotation(false);
+                      }
+                    }}
+                  />
                 </Field>
               </div>
               <div className="ops-form-grid">
@@ -731,11 +820,15 @@ export function Ops({ status, launchIntent }: {
           {operation === 'uncloak' && (
             <>
               <div className="ops-form-grid">
-                <Field label="Hidden access point" hint="Hidden APs with at least one observed client.">
-                  <select value={selectedHiddenRow ? hiddenBssid : ''} onChange={event => setHiddenBssid(event.target.value)}>
-                    <option value="">Select a hidden AP</option>
-                    {visibleHiddenAps.map(ap => <option key={ap.bssid} value={ap.bssid}>{accessPointLabel(ap)}</option>)}
-                  </select>
+                <Field asDiv label="Hidden access point" hint="Hidden APs with at least one observed client.">
+                  <SearchableSelect
+                    value={selectedHiddenRow ? hiddenBssid : ''}
+                    emptyOptionLabel="Select a hidden AP"
+                    searchPlaceholder="Search BSSID, channel…"
+                    ariaLabel="Hidden access point"
+                    options={hiddenApOptions}
+                    onChange={setHiddenBssid}
+                  />
                 </Field>
                 <Field label="Monitor interface">
                   <input list="ops-monitor-interfaces-uncloak" value={interfaceName}
@@ -775,17 +868,21 @@ export function Ops({ status, launchIntent }: {
                 <Field label="Capture seconds" hint="1–300 seconds.">
                   <input type="number" min={1} max={300} value={duration} onChange={event => setDuration(event.target.value)} />
                 </Field>
-                <Field label="Target access point" hint="Optional. Leave unscoped to capture nearby APs.">
-                  <select value={pmkidAp} onChange={event => {
-                    setPmkidAp(event.target.value);
-                    if (event.target.value) {
-                      setPmkidBssid('');
-                      setPmkidFrequency('');
-                    }
-                  }}>
-                    <option value="">All nearby APs (unscoped)</option>
-                    {visibleObservedAps.map(ap => <option key={ap.bssid} value={ap.bssid}>{accessPointLabel(ap)}</option>)}
-                  </select>
+                <Field asDiv label="Target access point" hint="Optional. Leave unscoped to capture nearby APs.">
+                  <SearchableSelect
+                    value={pmkidAp}
+                    emptyOptionLabel="All nearby APs (unscoped)"
+                    searchPlaceholder="Search router SSID, BSSID, channel…"
+                    ariaLabel="Target access point"
+                    options={apOptions}
+                    onChange={nextAp => {
+                      setPmkidAp(nextAp);
+                      if (nextAp) {
+                        setPmkidBssid('');
+                        setPmkidFrequency('');
+                      }
+                    }}
+                  />
                 </Field>
               </div>
               <div className="ops-form-grid">
@@ -871,16 +968,19 @@ export function Ops({ status, launchIntent }: {
           <div className="ops-actions">
             <button disabled={!canStart} onClick={start}><Play size={14} /> Start {FIELD_LABELS[operation]}</button>
             {isRunning && active === 'handshake' && (
-              <button className="secondary" type="button" onClick={() => void opsApi.finishHandshake()}>
-                <CheckCircle2 size={14} /> Finish &amp; keep capture
+              <button className="secondary" type="button"
+                      disabled={finishing || (!operationStatus?.beaconSeen && !(operationStatus?.observedMessages?.length))}
+                      onClick={() => void finishEarly('handshake')}>
+                <CheckCircle2 size={14} /> {finishing ? 'Finishing…' : 'Finish & keep capture'}
               </button>
             )}
             {isRunning && active === 'pmkid' && (
-              <button className="secondary" type="button" onClick={() => void opsApi.finishPmkid()}>
-                <CheckCircle2 size={14} /> Finish capture &amp; extract
+              <button className="secondary" type="button" disabled={finishing}
+                      onClick={() => void finishEarly('pmkid')}>
+                <CheckCircle2 size={14} /> {finishing ? 'Finishing…' : 'Finish capture & extract'}
               </button>
             )}
-            <button className="secondary" disabled={!isRunning} onClick={() => void stop()}><CircleStop size={14} /> Stop operation</button>
+            <button className="secondary" type="button" disabled={!isRunning} onClick={() => void stop()}><CircleStop size={14} /> Stop operation</button>
           </div>
 
           {operation === 'handshake' && (
@@ -940,7 +1040,9 @@ export function Ops({ status, launchIntent }: {
                 </span>
               )}
             </div>
-            <ResultView operation={active ?? operation} result={result} status={operationStatus} />
+            <ResultView operation={active ?? operation} result={result} status={operationStatus}
+                        isRunning={isRunning} uncloakRemaining={uncloakWatch?.remaining ?? null}
+                        uncloakRevealed={Boolean(uncloakWatch?.revealedSsid)} />
             {uncloakWatch && (
               <div className="ops-uncloak-watch" role="status">
                 {uncloakWatch.revealedSsid
@@ -962,13 +1064,14 @@ function Metric({ label, value }: { label: string; value: string }) {
   return <div><span>{label}</span><b>{value}</b></div>;
 }
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+function Field({ label, hint, asDiv = false, children }: { label: string; hint?: string; asDiv?: boolean; children: ReactNode }) {
+  const Tag = asDiv ? 'div' : 'label';
   return (
-    <label className="ops-field">
+    <Tag className="ops-field">
       <span>{label}</span>
       {children}
       {hint && <small>{hint}</small>}
-    </label>
+    </Tag>
   );
 }
 
@@ -1002,6 +1105,7 @@ function TargetDetail({ target, ap, operation }: { target?: OpsTarget; ap?: Obse
 
 function ApDetail({ ap, operation }: { ap: ObservedAp; operation?: OperationId }) {
   const dfs = Boolean(ap.dfsChannel) || isDfsChannel(ap.channel, ap.frequencyMhz);
+  const resolvedBand = ap.band || (ap.frequencyMhz ? channelBand(ap.frequencyMhz) : null);
   const warning = operation === 'deauth' || operation === 'uncloak'
     ? pmfDeauthWarning(ap.managementFrameProtection)
     : operation === 'handshake' || operation === 'pmkid'
@@ -1012,9 +1116,9 @@ function ApDetail({ ap, operation }: { ap: ObservedAp; operation?: OperationId }
       <span>AP token <b className="mono">{ap.bssid}</b></span>
       <span>Network <b>{ap.ssid || 'hidden'}</b></span>
       <span>Channel <b>{ap.channel ?? '—'}{dfs ? ' (DFS)' : ''}</b></span>
-      <span>Band <b>{ap.band || '—'}</b></span>
+      <span>Band <b>{resolvedBand || '—'}</b></span>
       <span>Observed clients <b>{ap.clients?.length ?? 0}</b></span>
-      <span>Advertised clients <b>{ap.stationCount ?? '—'}</b></span>
+      {ap.stationCount != null && <span>Advertised clients <b>{ap.stationCount}</b></span>}
       {ap.security && <span>Security <b>{ap.security}</b></span>}
       {ap.managementFrameProtection && <span>PMF <b>{ap.managementFrameProtection}</b></span>}
       {warning && <span className="ops-warn">{warning}</span>}
@@ -1023,17 +1127,26 @@ function ApDetail({ ap, operation }: { ap: ObservedAp; operation?: OperationId }
   );
 }
 
-export function ResultView({ operation, result, status }: { operation: string; result: Json | null; status: OpsStatus | null }) {
-  if (!result && !status) return <p className="ops-placeholder">Start an operation to see live progress and results.</p>;
+export function ResultView({ operation, result, status, isRunning = false, uncloakRemaining = null, uncloakRevealed = false }: {
+  operation: string; result: Json | null; status: OpsStatus | null;
+  isRunning?: boolean; uncloakRemaining?: number | null; uncloakRevealed?: boolean;
+}) {
+  if (!result && !status && !isRunning) return <p className="ops-placeholder">Start an operation to see live progress and results.</p>;
   // Continuous operations return a start snapshot; polling supplies their newer state and diagnostics.
   const latest = result && status && (operation === 'beacon' || operation === 'evil-twin')
     ? { ...result, ...status } : result;
   const command = latest?.command ?? status?.command;
   const error = latest?.error ?? status?.error;
   const output = latest?.output ?? latest?.captureOutput ?? latest?.fullOutput ?? status?.output;
+  const steps = operationSteps(operation, status, latest, isRunning, uncloakRemaining, uncloakRevealed);
+  const activeRun = Boolean(isRunning || status?.running || (typeof uncloakRemaining === 'number' && uncloakRemaining > 0));
+  const progressPct = typeof uncloakRemaining === 'number' && uncloakRemaining > 0
+    ? Math.max(8, Math.round(((10 - uncloakRemaining) / 10) * 100))
+    : null;
   return (
     <div className="ops-result">
-      {status && <StatusSummary status={status} />}
+      {steps.length > 0 && <OpsStepper steps={steps} active={activeRun} progressPct={progressPct} />}
+      {status && <StatusSummary operation={operation} status={status} />}
       {latest && <ResultBody operation={operation} result={latest} />}
       {command && <pre className="ops-command">{command}</pre>}
       {error && <div className="ops-error-line">{error}</div>}
@@ -1042,12 +1155,34 @@ export function ResultView({ operation, result, status }: { operation: string; r
   );
 }
 
-function StatusSummary({ status }: { status: OpsStatus }) {
+function OpsStepper({ steps, active, progressPct }: { steps: OpsStep[]; active: boolean; progressPct: number | null }) {
+  const doneCount = steps.filter(step => step.state === 'done').length;
+  const hasActive = active || steps.some(step => step.state === 'active');
+  const hasFailed = steps.some(step => step.state === 'failed');
+  const fillWidth = progressPct ?? (doneCount === steps.length ? 100 : Math.round((doneCount / steps.length) * 100));
+  return (
+    <div className="ops-stepper-wrap">
+      <div className="ops-stepper" aria-label="Operation progress">
+        {steps.map((step, idx) => (
+          <span key={step.label} className={`ops-stepper-item ${step.state}`}>
+            <span className="ops-stepper-num">{idx + 1}</span>
+            <span>{step.label}</span>
+          </span>
+        ))}
+      </div>
+      <div className={`ops-progress-track${hasActive ? ' active' : ''}${hasFailed ? ' failed' : ''}`} aria-hidden="true">
+        <div className="ops-progress-fill" style={{ width: `${Math.max(hasActive ? 18 : 0, fillWidth)}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function StatusSummary({ operation, status }: { operation: string; status: OpsStatus }) {
   const credentials = Array.isArray(status.credentials) ? status.credentials : [];
   const connectedStations = Array.isArray(status.connectedStations) ? status.connectedStations as ConnectedStation[] : [];
   const dhcpLeases = Array.isArray(status.dhcpLeases) ? status.dhcpLeases as DhcpLease[] : [];
   const observedMessages = Array.isArray(status.observedMessages) ? status.observedMessages : [];
-  const showHandshakeProgress = status.beaconSeen !== undefined || observedMessages.length > 0;
+  const showHandshakeProgress = operation === 'handshake' && (status.beaconSeen !== undefined || observedMessages.length > 0);
   const showPmkidPhase = typeof status.phase === 'string' && !['IDLE', 'RUNNING'].includes(status.phase);
   return (
     <>

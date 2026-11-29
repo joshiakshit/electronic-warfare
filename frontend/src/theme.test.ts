@@ -4,12 +4,12 @@ import { readTheme, rememberTheme, themes } from './theme';
 afterEach(() => vi.unstubAllGlobals());
 
 describe('theme preference', () => {
-  it('defaults to Slate + Cyan for missing and unknown preferences', () => {
+  it('defaults to Obsidian for missing and unknown preferences', () => {
     const getItem = vi.fn().mockReturnValueOnce(null).mockReturnValueOnce('old-theme');
     vi.stubGlobal('localStorage', { getItem });
 
-    expect(readTheme()).toBe('slate-cyan');
-    expect(readTheme()).toBe('slate-cyan');
+    expect(readTheme()).toBe('obsidian');
+    expect(readTheme()).toBe('obsidian');
   });
 
   it('restores each theme after it is saved', () => {
@@ -29,7 +29,7 @@ describe('theme preference', () => {
     const unavailable = () => { throw new Error('Storage denied'); };
     vi.stubGlobal('localStorage', { getItem: unavailable, setItem: unavailable });
 
-    expect(readTheme()).toBe('slate-cyan');
+    expect(readTheme()).toBe('obsidian');
     expect(() => rememberTheme('ink-violet')).not.toThrow();
   });
 });

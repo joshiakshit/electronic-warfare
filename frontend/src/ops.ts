@@ -1,6 +1,48 @@
 import { get, send, type Json } from './api';
 
 export type OperationTabId = 'deauth' | 'uncloak' | 'handshake' | 'pmkid' | 'beacon' | 'evil-twin';
+export type WorkbenchId = 'disruption' | 'key-audit' | 'rf-stress';
+export type OpsStep = { label: string; state: 'pending' | 'active' | 'done' | 'failed' };
+export type OpsWorkbench = {
+  id: WorkbenchId;
+  label: string;
+  blurb: string;
+  shieldHint: string;
+  operations: ReadonlyArray<{ id: OperationTabId; label: string }>;
+};
+
+export const WORKBENCHES: readonly OpsWorkbench[] = [
+  {
+    id: 'disruption',
+    label: 'Disruption & Reveal',
+    blurb: 'Disconnect clients (Spotter / Lookout) or reveal hidden SSIDs (Whistleblower).',
+    shieldHint: 'Verify in Spotter, Whistleblower & Lookout',
+    operations: [
+      { id: 'deauth', label: 'Client Deauth' },
+      { id: 'uncloak', label: 'Reveal Hidden SSID' },
+    ],
+  },
+  {
+    id: 'key-audit',
+    label: 'WPA2 Key Audit',
+    blurb: 'Capture 4-way handshake or PMKID material and verify passphrase strength.',
+    shieldHint: 'Check WPA2/PMF posture in Inspector first',
+    operations: [
+      { id: 'handshake', label: '4-Way Handshake' },
+      { id: 'pmkid', label: 'Clientless PMKID' },
+    ],
+  },
+  {
+    id: 'rf-stress',
+    label: 'Rogue AP & RF Stress',
+    blurb: 'Stress-test Lookout flood detection or trigger Inspector evil-twin alerts.',
+    shieldHint: 'Verify live alerts in Lookout & Inspector',
+    operations: [
+      { id: 'beacon', label: 'Beacon Flood' },
+      { id: 'evil-twin', label: 'Evil Twin AP' },
+    ],
+  },
+];
 export type OpsTool = { name: string; available: boolean; path?: string | null };
 export type OpsCache = { path: string | null; available: boolean; modifiedAt: number; entries: number; error?: string | null };
 export type OpsOperation = { id: string; label: string; ready: boolean; missing: string[] };
@@ -394,4 +436,125 @@ export function isLocallyAdministeredMac(mac?: string | null): boolean {
   if (!match) return false;
   const first = Number.parseInt(match[1], 16);
   return (first & 1) === 0 && (first & 2) !== 0;
+}
+
+export function workbenchForOperation(op: OperationTabId): WorkbenchId {
+  return WORKBENCHES.find(wb => wb.operations.some(item => item.id === op))?.id ?? 'key-audit';
+}
+
+export function workbenchReadiness(capabilities: OpsCapabilities | null, workbenchId: WorkbenchId) {
+  const ops = WORKBENCHES.find(wb => wb.id === workbenchId)?.operations ?? [];
+  const readyCount = ops.filter(item => operationReadiness(capabilities, item.id)?.ready).length;
+  return {
+    readyCount,
+    total: ops.length,
+    allReady: ops.length > 0 && readyCount === ops.length,
+    anyReady: readyCount > 0,
+  };
+}
+
+function buildSteps(
+  labels: readonly [string, string, string, string],
+  doneCount: number,
+  activeIdx: number | null,
+  failedIdx: number | null,
+): OpsStep[] {
+  return labels.map((label, idx) => ({
+    label,
+    state: failedIdx === idx ? 'failed' : idx < doneCount ? 'done' : activeIdx === idx ? 'active' : 'pending',
+  }));
+}
+
+export function operationSteps(
+  operation: string,
+  status: OpsStatus | null,
+  result: Json | null,
+  isRunning: boolean,
+  uncloakRemaining?: number | null,
+  uncloakRevealed?: boolean,
+): OpsStep[] {
+  const hasError = Boolean(status?.error || result?.error);
+  switch (operation) {
+    case 'deauth': {
+      const labels = ['Target', 'Tune & Inject', '10s Hold', 'Complete'] as const;
+      if (result && result.success === false || hasError) return buildSteps(labels, 1, null, 1);
+      if (result?.success) return buildSteps(labels, 4, null, null);
+      if (isRunning) return buildSteps(labels, 1, 1, null);
+      return buildSteps(labels, 0, null, null);
+    }
+    case 'uncloak': {
+      const labels = ['Hidden AP', 'Deauth', '10s Watch', 'Revealed'] as const;
+      if (uncloakRevealed) return buildSteps(labels, 4, null, null);
+      if (hasError) return buildSteps(labels, 1, null, 1);
+      if (typeof uncloakRemaining === 'number' && uncloakRemaining > 0) return buildSteps(labels, 2, 2, null);
+      if (uncloakRemaining === 0) return buildSteps(labels, 3, null, null);
+      if (isRunning) return buildSteps(labels, 1, 1, null);
+      if (result) return buildSteps(labels, 2, 2, null);
+      return buildSteps(labels, 0, null, null);
+    }
+    case 'handshake-verify': {
+      const labels = ['Tune', 'Beacon', 'EAPOL', 'Verify PSK'] as const;
+      if (result && typeof result.vulnerable === 'boolean') return buildSteps(labels, 4, null, null);
+      if (hasError) return buildSteps(labels, 3, null, 3);
+      if (isRunning || status?.running) return buildSteps(labels, 3, 3, null);
+      return buildSteps(labels, 3, null, null);
+    }
+    case 'handshake': {
+      const labels = ['Tune', 'Beacon', 'EAPOL', 'Verify PSK'] as const;
+      const observed = Array.isArray(status?.observedMessages) ? status.observedMessages.length : 0;
+      if (result) {
+        if (result.handshakeDetected || result.verifiable) return buildSteps(labels, 3, null, null);
+        return buildSteps(labels, status?.beaconSeen ? 2 : 1, null, 2);
+      }
+      if (hasError) return buildSteps(labels, status?.beaconSeen ? 2 : 0, null, status?.beaconSeen ? 2 : 0);
+      if (isRunning) {
+        if (status?.beaconSeen || observed > 0 || status?.verifiable) return buildSteps(labels, 2, 2, null);
+        const stage = (status?.stage ?? '').toLowerCase();
+        if (stage.includes('beacon') || stage.includes('ready')) return buildSteps(labels, 1, 1, null);
+        return buildSteps(labels, 0, 0, null);
+      }
+      return buildSteps(labels, 0, null, null);
+    }
+    case 'pmkid-verify': {
+      const labels = ['Configure', 'Capture', 'Extract', 'Verify PSK'] as const;
+      if (result && typeof result.vulnerable === 'boolean') return buildSteps(labels, 4, null, null);
+      if (hasError) return buildSteps(labels, 3, null, 3);
+      if (isRunning || status?.running) return buildSteps(labels, 3, 3, null);
+      return buildSteps(labels, 3, null, null);
+    }
+    case 'pmkid': {
+      const labels = ['Configure', 'Capture', 'Extract', 'Verify PSK'] as const;
+      if (result) {
+        if (result.captured) return buildSteps(labels, result.verificationSkipped ? 3 : 4, null, null);
+        return buildSteps(labels, 2, null, 2);
+      }
+      if (hasError) return buildSteps(labels, 1, null, 1);
+      if (status?.phase === 'VERIFYING') return buildSteps(labels, 3, 3, null);
+      if (status?.phase === 'CONVERTING') return buildSteps(labels, 2, 2, null);
+      if (status?.phase === 'CAPTURING' || isRunning) return buildSteps(labels, 1, 1, null);
+      return buildSteps(labels, 0, null, null);
+    }
+    case 'beacon': {
+      const labels = ['Configure', 'Start Tool', 'Flooding', 'Stopped'] as const;
+      if (hasError) return buildSteps(labels, 1, null, 1);
+      if (status?.running || (result?.running && status?.running !== false)) return buildSteps(labels, 2, 2, null);
+      if (isRunning) return buildSteps(labels, 1, 1, null);
+      if (result || status) return buildSteps(labels, 4, null, null);
+      return buildSteps(labels, 0, null, null);
+    }
+    case 'evil-twin': {
+      const labels = ['Configure', 'AP & DHCP', 'Portal Active', 'Stopped'] as const;
+      if (hasError) return buildSteps(labels, 1, null, 1);
+      if (status?.running || (result?.running && status?.running !== false)) {
+        return (status?.stage ?? '').toLowerCase().includes('portal active')
+          ? buildSteps(labels, 2, 2, null)
+          : buildSteps(labels, 1, 1, null);
+      }
+      if (isRunning) return buildSteps(labels, 1, 1, null);
+      if (result || status) return buildSteps(labels, 4, null, null);
+      return buildSteps(labels, 0, null, null);
+    }
+    default:
+      return [];
+  }
 }

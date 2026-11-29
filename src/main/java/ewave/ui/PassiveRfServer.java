@@ -739,6 +739,7 @@ public final class PassiveRfServer implements AutoCloseable {
     private PacketBridge.OpsLease stopOperationsLocked() {
         beaconActive();
         evilTwinActive();
+        boolean continuousLease = activeInjector == null && activeHandshake == null && activePmkid == null;
         if (activeInjector != null) activeInjector.terminate();
         if (activeHandshake != null) activeHandshake.terminate();
         if (activePmkid != null) activePmkid.terminate();
@@ -751,8 +752,8 @@ public final class PassiveRfServer implements AutoCloseable {
             activeEvilTwin = null;
         }
         finishActiveRunLocked("STOPPED", true, true);
-        PacketBridge.OpsLease leaseToClose = activeOpsLease;
-        activeOpsLease = null;
+        PacketBridge.OpsLease leaseToClose = continuousLease ? activeOpsLease : null;
+        if (continuousLease) activeOpsLease = null;
         return leaseToClose;
     }
 
@@ -2035,9 +2036,13 @@ public final class PassiveRfServer implements AutoCloseable {
 
     /** Called while holding injectionLock so a naturally exited beacon stops blocking new operations. */
     private boolean beaconActive() {
-        if (activeBeacon != null && !activeBeacon.status().running()) {
-            activeBeacon = null;
-            finishActiveRunLocked("STOPPED", true, true);
+        if (activeBeacon != null) {
+            var status = activeBeacon.status();
+            if (!status.running()) {
+                activeBeacon = null;
+                boolean failed = status.error() != null && !status.error().isBlank();
+                finishActiveRunLocked(failed ? "FAILED" : "STOPPED", !failed, true);
+            }
         }
         return activeBeacon != null;
     }
