@@ -95,6 +95,8 @@ public final class PassiveRfServer implements AutoCloseable {
     private PmkidCapture activePmkid;
     private BeaconFlood activeBeacon;
     private EvilTwin activeEvilTwin;
+    private boolean beaconStarting;
+    private boolean evilTwinStarting;
     private static final int OPERATION_HISTORY_LIMIT = 50;
     private PacketBridge.OpsLease activeOpsLease;
     private UUID activeOperationId;
@@ -746,10 +748,12 @@ public final class PassiveRfServer implements AutoCloseable {
         if (activeBeacon != null) {
             activeBeacon.terminate();
             activeBeacon = null;
+            beaconStarting = false;
         }
         if (activeEvilTwin != null) {
             activeEvilTwin.terminate();
             activeEvilTwin = null;
+            evilTwinStarting = false;
         }
         finishActiveRunLocked("STOPPED", true, true);
         PacketBridge.OpsLease leaseToClose = continuousLease ? activeOpsLease : null;
@@ -1580,6 +1584,7 @@ public final class PassiveRfServer implements AutoCloseable {
                     return;
                 }
                 activeBeacon = flood;
+                beaconStarting = true;
                 latestBeacon = flood;
                 String targetSummary = settings.ssids().size() > 1
                         ? settings.ssids().getFirst() + " (+" + (settings.ssids().size() - 1) + ")"
@@ -1598,11 +1603,26 @@ public final class PassiveRfServer implements AutoCloseable {
                 var status = settings.ssids().size() > 1
                         ? flood.start(settings.ssids(), settings.channel(), settings.rate())
                         : flood.start(settings.ssid(), settings.channel(), settings.rate());
+                boolean stoppedDuringStart = false;
+                synchronized (injectionLock) {
+                    if (activeBeacon == flood) beaconStarting = false;
+                    else stoppedDuringStart = true;
+                }
+                if (stoppedDuringStart) {
+                    flood.terminate();
+                    releaseOperation(lease, () -> clearBeaconSlotLocked(flood, runId));
+                    ctx.status(409).json(Map.of("error", "Beacon flood was stopped while starting"));
+                    return;
+                }
                 if (!status.running()) {
                     finishRun(runId, "FAILED", false);
                     releaseOperation(lease, () -> clearBeaconSlotLocked(flood, runId));
                 }
                 ctx.json(status);
+            } catch (CancellationException stopped) {
+                finishRun(runId, "STOPPED", true);
+                releaseOperation(lease, () -> clearBeaconSlotLocked(flood, runId));
+                ctx.status(409).json(Map.of("error", Objects.toString(stopped.getMessage(), "Beacon flood stopped")));
             } catch (java.io.IOException failure) {
                 finishRun(runId, "FAILED", false);
                 releaseOperation(lease, () -> clearBeaconSlotLocked(flood, runId));
@@ -1643,6 +1663,7 @@ public final class PassiveRfServer implements AutoCloseable {
                     return;
                 }
                 activeEvilTwin = twin;
+                evilTwinStarting = true;
                 latestEvilTwin = twin;
                 runId = startRunLocked("evil-twin", settings.ssid(), settings.apInterface());
             }
@@ -1656,11 +1677,26 @@ public final class PassiveRfServer implements AutoCloseable {
             }
             try {
                 var status = twin.start();
+                boolean stoppedDuringStart = false;
+                synchronized (injectionLock) {
+                    if (activeEvilTwin == twin) evilTwinStarting = false;
+                    else stoppedDuringStart = true;
+                }
+                if (stoppedDuringStart) {
+                    twin.terminate();
+                    releaseOperation(lease, () -> clearEvilTwinSlotLocked(twin, runId));
+                    ctx.status(409).json(Map.of("error", "Evil twin was stopped while starting"));
+                    return;
+                }
                 if (!status.running()) {
                     finishRun(runId, "FAILED", false);
                     releaseOperation(lease, () -> clearEvilTwinSlotLocked(twin, runId));
                 }
                 ctx.json(status);
+            } catch (CancellationException stopped) {
+                finishRun(runId, "STOPPED", true);
+                releaseOperation(lease, () -> clearEvilTwinSlotLocked(twin, runId));
+                ctx.status(409).json(Map.of("error", Objects.toString(stopped.getMessage(), "Evil twin stopped")));
             } catch (java.io.IOException failure) {
                 finishRun(runId, "FAILED", false);
                 releaseOperation(lease, () -> clearEvilTwinSlotLocked(twin, runId));
@@ -1995,12 +2031,18 @@ public final class PassiveRfServer implements AutoCloseable {
     }
 
     private void clearBeaconSlotLocked(BeaconFlood flood, UUID runId) {
-        if (activeBeacon == flood) activeBeacon = null;
+        if (activeBeacon == flood) {
+            activeBeacon = null;
+            beaconStarting = false;
+        }
         clearRunLocked(runId);
     }
 
     private void clearEvilTwinSlotLocked(EvilTwin twin, UUID runId) {
-        if (activeEvilTwin == twin) activeEvilTwin = null;
+        if (activeEvilTwin == twin) {
+            activeEvilTwin = null;
+            evilTwinStarting = false;
+        }
         clearRunLocked(runId);
     }
 
@@ -2036,7 +2078,7 @@ public final class PassiveRfServer implements AutoCloseable {
 
     /** Called while holding injectionLock so a naturally exited beacon stops blocking new operations. */
     private boolean beaconActive() {
-        if (activeBeacon != null) {
+        if (activeBeacon != null && !beaconStarting) {
             var status = activeBeacon.status();
             if (!status.running()) {
                 activeBeacon = null;
@@ -2049,7 +2091,7 @@ public final class PassiveRfServer implements AutoCloseable {
 
     /** Called while holding injectionLock so a stopped evil twin stops blocking new operations. */
     private boolean evilTwinActive() {
-        if (activeEvilTwin != null) {
+        if (activeEvilTwin != null && !evilTwinStarting) {
             var status = activeEvilTwin.status();
             if (!status.running()) {
                 activeEvilTwin = null;

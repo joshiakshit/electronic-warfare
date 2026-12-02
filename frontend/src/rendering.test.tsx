@@ -688,10 +688,21 @@ it('handles P1 Profiler, Tracker, Lookout, and Inspector UX polish and Ops hando
   expect(verifyHtml).toContain('ops-stepper-item active');
   expect(verifyHtml).toContain('Verify PSK');
 
-  const opsHtml = renderToStaticMarkup(<Ops status={{ operationsEnabled: true }} />);
-  for (const label of ['Disruption &amp; Reveal', 'WPA2 Key Audit', 'Rogue AP &amp; RF Stress', '4-Way Handshake', 'Clientless PMKID']) {
+  const opsHtml = renderToStaticMarkup(<Ops status={{ operationsEnabled: true }} onNavigate={vi.fn()} />);
+  for (const label of [
+    'WPA2 Key Audit', 'Link &amp; Concealment Audit', 'Detector &amp; Rogue-AP Stress',
+    '4-Way Handshake', 'Clientless PMKID', '1. Passive signal', '2. Controlled test', '3. Verify in Shield',
+  ]) {
     expect(opsHtml).toContain(label);
   }
+
+  const completedHtml = renderToStaticMarkup(
+    <ResultView operation="uncloak" result={{ status: 'sent', targetClient: 'aa:bb:cc:dd:ee:01', message: 'Sent' }}
+      status={{ running: false, stage: 'Complete' }} isRunning={false} onNavigate={vi.fn()} />,
+  );
+  expect(completedHtml).toContain('Verify outcome in Passive Shield:');
+  expect(completedHtml).toContain('Open Whistleblower');
+  expect(completedHtml).toContain('Open Spotter');
 });
 
 it('renders editorial navigation, overview pipeline diagrams, and inspector/profiler visualizations', () => {

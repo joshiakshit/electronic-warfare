@@ -640,6 +640,17 @@ tbody tr:last-child td { border-bottom: 0; }
 .ops-mode-switch button:hover:not(:disabled) { color: var(--text); }
 .ops-mode-switch button.active { background: var(--selected); color: var(--text); font-weight: 550; }
 .ops-shield-note { margin: 0 0 14px; color: var(--muted); font-size: 13px; }
+.ops-story { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 12px 14px; margin: 0 0 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.ops-story-cell { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.ops-story-step { color: var(--muted); font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; }
+.ops-story-cell p { margin: 0; color: var(--text); font-size: 12px; line-height: 1.45; }
+.ops-story-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.ops-shield-link { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--canvas); color: var(--viz-cyan); font-size: 11px; font-weight: 500; cursor: pointer; }
+.ops-shield-link:hover { border-color: var(--viz-cyan); background: var(--selected); }
+.ops-handoff-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 14px; padding: 9px 12px; margin-bottom: 14px; border: 1px solid color-mix(in srgb, var(--viz-cyan) 40%, var(--line)); border-radius: 8px; background: color-mix(in srgb, var(--viz-cyan) 8%, var(--surface)); font-size: 12px; color: var(--text); }
+.ops-handoff-banner span { color: var(--muted); }
+.ops-handoff-banner b { color: var(--text); font-weight: 600; }
+.ops-verify-links { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 .ops-stepper-wrap { display: flex; flex-direction: column; gap: 7px; padding: 10px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: transparent; }
 .ops-stepper { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .ops-stepper-item { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: 12px; font-weight: 500; }

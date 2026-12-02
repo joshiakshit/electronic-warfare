@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  Activity, AlertTriangle, CheckCircle2, CircleStop, Play, Radio, RefreshCw, Shield, Wifi, XCircle,
+  Activity, AlertTriangle, ArrowUpRight, CheckCircle2, CircleStop, Play, Radio, RefreshCw, Shield, Wifi, XCircle,
 } from 'lucide-react';
 import type { Json } from './api';
 import { channelBand } from './observations';
 import {
   accessPointLabel, adoptBackendOperation, errorMessage, evilTwinAddressSummary, evilTwinChannelSupported,
   formatHistoryDuration, isDfsChannel, isLocallyAdministeredMac, operationIsRunning,
-  operationReadiness, operationSteps, operationTabForActive, opsApi, parseSsidList, pmkidRequestBody, pmfDeauthWarning,
-  polledOperation, pskSuitabilityWarning, sortObservedAps, sortOpsTargets, startPath, targetLabel, toolSummary,
-  uncloakCandidates, WORKBENCHES, workbenchForOperation, workbenchReadiness,
+  operationReadiness, operationSteps, operationStory, operationTabForActive, opsApi, parseSsidList, pmkidRequestBody,
+  pmfDeauthWarning, polledOperation, pskSuitabilityWarning, sortObservedAps, sortOpsTargets, startPath, targetLabel,
+  toolSummary, uncloakCandidates, WORKBENCHES, workbenchForOperation, workbenchReadiness,
   type ConnectedStation, type DhcpLease, type ExtractedPmkid, type LanHostsReport, type ObservedAp,
   type OperationHistoryEntry, type OperationTabId, type OpsCapabilities, type OpsLaunchIntent, type OpsStatus,
   type OpsStep, type OpsTarget, type WorkbenchId,
@@ -33,9 +33,10 @@ function numberIn(value: string, min: number, max: number) {
   return Number.isInteger(parsed) && parsed >= min && parsed <= max;
 }
 
-export function Ops({ status, launchIntent }: {
+export function Ops({ status, launchIntent, onNavigate }: {
   status?: { operationsEnabled?: boolean };
   launchIntent?: OpsLaunchIntent | null;
+  onNavigate?: (moduleId: string) => void;
 }) {
   const [capabilities, setCapabilities] = useState<OpsCapabilities | null>(null);
   const [capabilitiesError, setCapabilitiesError] = useState('');
@@ -73,7 +74,7 @@ export function Ops({ status, launchIntent }: {
   const [pmkidHashPath, setPmkidHashPath] = useState('');
   const [pmkidVerifyBssid, setPmkidVerifyBssid] = useState('');
   const [allowMacRotation, setAllowMacRotation] = useState(false);
-  const [configureAddress, setConfigureAddress] = useState(false);
+  const [configureAddress, setConfigureAddress] = useState(true);
   const [uncloakWatch, setUncloakWatch] = useState<{
     apId: string; remaining: number; revealedSsid: string | null; pmfStatus?: string | null;
   } | null>(null);
@@ -83,6 +84,7 @@ export function Ops({ status, launchIntent }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [active, setActive] = useState<string | null>(null);
+  const [handoffContext, setHandoffContext] = useState<{ label: string; detail: string } | null>(null);
   const stopping = useRef(false);
   const initialized = useRef(false);
   const uncloakTimer = useRef<number | null>(null);
@@ -147,6 +149,16 @@ export function Ops({ status, launchIntent }: {
   const captureStatus = (capabilities?.capture?.status ?? {}) as Json;
   const preferredMonitor = (typeof captureStatus.captureInterface === 'string' && captureStatus.captureInterface)
     || capabilities?.monitorInterfaces[0] || '';
+  const preferredApInterface = useMemo(() => {
+    const ifaces = capabilities?.interfaces ?? [];
+    const monitorSet = new Set([preferredMonitor, ...(capabilities?.monitorInterfaces ?? [])].filter(Boolean));
+    const dedicatedAp = ifaces.find(item => !item.loopback && !monitorSet.has(item.name) && /ap$/i.test(item.name));
+    if (dedicatedAp) return dedicatedAp.name;
+    const nonMonitorWireless = ifaces.find(item => !item.loopback && !monitorSet.has(item.name) && /^wl/i.test(item.name));
+    if (nonMonitorWireless) return nonMonitorWireless.name;
+    const anyOther = ifaces.find(item => !item.loopback && !item.virtual && !monitorSet.has(item.name));
+    return anyOther?.name ?? '';
+  }, [capabilities, preferredMonitor]);
   useEffect(() => {
     if (!capabilities) return;
     if (!initialized.current) {
@@ -154,12 +166,16 @@ export function Ops({ status, launchIntent }: {
       setWordlist(capabilities.wordlist.path ?? '');
       setVerifyWordlist(capabilities.wordlist.path ?? '');
       setInterfaceName(preferredMonitor);
+      if (preferredApInterface) setApInterface(preferredApInterface);
       return;
     }
     if (!interfaceName && preferredMonitor) {
       setInterfaceName(preferredMonitor);
     }
-  }, [capabilities, interfaceName, preferredMonitor]);
+    if (apInterface === 'wlo1ap' && preferredApInterface && !capabilities.interfaces.some(item => item.name === 'wlo1ap')) {
+      setApInterface(preferredApInterface);
+    }
+  }, [capabilities, interfaceName, preferredMonitor, apInterface, preferredApInterface]);
 
   const evidencedTargets = useMemo(
     () => sortOpsTargets(targets.filter(target => !!target.apBssid)),
@@ -251,6 +267,16 @@ export function Ops({ status, launchIntent }: {
     setUncloakWatch(null);
     stopUncloakWatch();
     applyIntentTarget(launchIntent, evidencedTargets);
+    const contextParts = [
+      launchIntent.ssid ? launchIntent.ssid : null,
+      launchIntent.apBssid || launchIntent.apId || null,
+      typeof launchIntent.channel === 'number' ? `CH ${launchIntent.channel}` : null,
+      typeof launchIntent.frequencyMhz === 'number' ? `${launchIntent.frequencyMhz} MHz` : null,
+    ].filter(Boolean);
+    setHandoffContext({
+      label: operationStory(launchIntent.tab)?.sourceModule.label ?? 'Passive Shield',
+      detail: contextParts.join(' · ') || 'Selected observation',
+    });
     if ((launchIntent.tab === 'deauth' || launchIntent.tab === 'handshake')
         && evidencedTargets.length === 0 && observedAps.length === 0) {
       pendingLaunchIntent.current = launchIntent;
@@ -583,13 +609,16 @@ export function Ops({ status, launchIntent }: {
     setUncloakWatch(null);
     stopUncloakWatch();
     setActive(null);
+    setHandoffContext(null);
   }
 
   const missing = capabilities?.operations.filter(item => !item.ready) ?? [];
   const ifaceAddress = evilTwinAddressSummary(capabilities?.interfaces, apInterface);
   const evilTwinHint = ifaceAddress.found
     ? `${ifaceAddress.addresses.length ? `IPv4: ${ifaceAddress.addresses.join(', ')}` : 'No IPv4 assigned'}${ifaceAddress.hasPortalAddress ? ' · 10.0.0.1 ready' : ''}. Must differ from monitor.`
-    : 'The interface hostapd will own; it must not be the monitor interface.';
+    : capabilities && apInterface.trim()
+      ? `Interface "${apInterface.trim()}" does not exist on this host. Pick an existing AP-capable interface (e.g. ${preferredApInterface || 'wlo1'}) or create a virtual AP interface first.`
+      : 'The interface hostapd will own; it must not be the monitor interface.';
 
   return (
     <div className="ops-console">
@@ -743,7 +772,51 @@ export function Ops({ status, launchIntent }: {
               );
             })}
           </div>
-          <p className="ops-shield-note">{currentWorkbench.shieldHint}</p>
+          {(() => {
+            const story = operationStory(operation);
+            if (!story) return <p className="ops-shield-note">{currentWorkbench.shieldHint}</p>;
+            return (
+              <div className="ops-story" aria-label="Validation workflow">
+                <div className="ops-story-cell">
+                  <span className="ops-story-step">1. Passive signal</span>
+                  <p>{story.finding}</p>
+                  {onNavigate && (
+                    <div className="ops-story-links">
+                      <button type="button" className="ops-shield-link" onClick={() => onNavigate(story.sourceModule.id)}>
+                        {story.sourceModule.label} <ArrowUpRight size={12} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="ops-story-cell">
+                  <span className="ops-story-step">2. Controlled test</span>
+                  <p>{story.action}</p>
+                </div>
+                <div className="ops-story-cell">
+                  <span className="ops-story-step">3. Verify in Shield</span>
+                  <p>{story.verify}</p>
+                  {onNavigate && (
+                    <div className="ops-story-links">
+                      {story.verifyModules.map(mod => (
+                        <button key={mod.id} type="button" className="ops-shield-link" onClick={() => onNavigate(mod.id)}>
+                          {mod.label} <ArrowUpRight size={12} aria-hidden="true" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+          {handoffContext && (
+            <div className="ops-handoff-banner" role="status">
+              <div>
+                <span>Loaded from </span><b>{handoffContext.label}</b>
+                <span> · </span><span className="mono">{handoffContext.detail}</span>
+              </div>
+              <button type="button" className="text-button" onClick={() => setHandoffContext(null)}>Dismiss</button>
+            </div>
+          )}
 
           {(operation === 'deauth' || operation === 'handshake') && (
             <>
@@ -1042,7 +1115,7 @@ export function Ops({ status, launchIntent }: {
             </div>
             <ResultView operation={active ?? operation} result={result} status={operationStatus}
                         isRunning={isRunning} uncloakRemaining={uncloakWatch?.remaining ?? null}
-                        uncloakRevealed={Boolean(uncloakWatch?.revealedSsid)} />
+                        uncloakRevealed={Boolean(uncloakWatch?.revealedSsid)} onNavigate={onNavigate} />
             {uncloakWatch && (
               <div className="ops-uncloak-watch" role="status">
                 {uncloakWatch.revealedSsid
@@ -1127,9 +1200,10 @@ function ApDetail({ ap, operation }: { ap: ObservedAp; operation?: OperationId }
   );
 }
 
-export function ResultView({ operation, result, status, isRunning = false, uncloakRemaining = null, uncloakRevealed = false }: {
+export function ResultView({ operation, result, status, isRunning = false, uncloakRemaining = null, uncloakRevealed = false, onNavigate }: {
   operation: string; result: Json | null; status: OpsStatus | null;
   isRunning?: boolean; uncloakRemaining?: number | null; uncloakRevealed?: boolean;
+  onNavigate?: (moduleId: string) => void;
 }) {
   if (!result && !status && !isRunning) return <p className="ops-placeholder">Start an operation to see live progress and results.</p>;
   // Continuous operations return a start snapshot; polling supplies their newer state and diagnostics.
@@ -1139,6 +1213,7 @@ export function ResultView({ operation, result, status, isRunning = false, unclo
   const error = latest?.error ?? status?.error;
   const output = latest?.output ?? latest?.captureOutput ?? latest?.fullOutput ?? status?.output;
   const steps = operationSteps(operation, status, latest, isRunning, uncloakRemaining, uncloakRevealed);
+  const story = operationStory(operation);
   const activeRun = Boolean(isRunning || status?.running || (typeof uncloakRemaining === 'number' && uncloakRemaining > 0));
   const progressPct = typeof uncloakRemaining === 'number' && uncloakRemaining > 0
     ? Math.max(8, Math.round(((10 - uncloakRemaining) / 10) * 100))
@@ -1151,6 +1226,16 @@ export function ResultView({ operation, result, status, isRunning = false, unclo
       {command && <pre className="ops-command">{command}</pre>}
       {error && <div className="ops-error-line">{error}</div>}
       {typeof output === 'string' && output.trim() !== '' && <pre className="ops-output">{output}</pre>}
+      {onNavigate && story && !isRunning && (
+        <div className="ops-verify-links">
+          <span>Verify outcome in Passive Shield:</span>
+          {story.verifyModules.map(mod => (
+            <button key={mod.id} type="button" className="ops-shield-link" onClick={() => onNavigate(mod.id)}>
+              Open {mod.label} <ArrowUpRight size={12} aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

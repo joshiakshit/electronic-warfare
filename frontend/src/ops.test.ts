@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   accessPointLabel, adoptBackendOperation, errorMessage, evilTwinAddressSummary, evilTwinChannelSupported,
   formatHistoryDuration, isDfsChannel, isLocallyAdministeredMac, matchesTargetFilter, operationIsRunning,
-  operationReadiness, operationSteps, operationTabForActive, opsApi, parseSsidList, pmkidRequestBody, pmfDeauthWarning,
+  operationReadiness, operationSteps, operationStory, operationTabForActive, opsApi, parseSsidList, pmkidRequestBody, pmfDeauthWarning,
   polledOperation, pskSuitabilityWarning, sortObservedAps, sortOpsTargets, startPath, statusPath, targetLabel,
   toolSummary, uncloakCandidates, workbenchForOperation, workbenchReadiness,
 } from './ops';
@@ -258,6 +258,12 @@ describe('Ops lab workbench helpers (#9A–#9D)', () => {
 
     expect(operationSteps('handshake', { running: true, beaconSeen: true, observedMessages: [1] }, null, true).map(s => s.state))
       .toEqual(['done', 'done', 'active', 'pending']);
+
+    expect(operationStory('handshake')?.sourceModule.id).toBe('inspector');
+    expect(operationStory('handshake-verify')?.verifyModules.map(m => m.id)).toEqual(['inspector', 'saved-results']);
+    expect(operationStory('uncloak')?.verifyModules.map(m => m.id)).toEqual(['whistleblower', 'spotter']);
+    expect(operationStory('beacon')?.verifyModules.map(m => m.id)).toEqual(['lookout', 'inspector']);
+    expect(operationStory('unknown')).toBeNull();
     expect(operationSteps('handshake-verify', null, { vulnerable: true }, false).map(s => s.state))
       .toEqual(['done', 'done', 'done', 'done']);
     expect(operationSteps('uncloak', null, { status: 'deauth_sent' }, false, 7, false).map(s => s.state))

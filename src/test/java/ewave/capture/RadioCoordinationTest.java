@@ -669,6 +669,63 @@ class RadioCoordinationTest {
         }
     }
 
+    @Test void pollingCapabilitiesAndStatusWhileAcquiringLeaseDoesNotAbortBeaconStart(@TempDir Path dir) throws Exception {
+        String prev = System.getProperty("rf.networkProfile");
+        System.setProperty("rf.networkProfile", dir.resolve("my-network.json").toString());
+        var leaseAcquiring = new CountDownLatch(1);
+        var allowLeaseFinish = new CountDownLatch(1);
+        var beaconProc = new StreamingCaptureProcess();
+        try {
+            try (var bridge = new PacketBridge(builder -> new CompletedProcess("", 0), Map.of(),
+                    new DeviceProfiler(), 20, 64, 64, iface -> null, iface -> {
+                if ("lab0mon".equals(iface)) {
+                    leaseAcquiring.countDown();
+                    try { allowLeaseFinish.await(5, TimeUnit.SECONDS); }
+                    catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                }
+                return "phy0";
+            });
+                 var server = new PassiveRfServer(bridge, true,
+                         monitor -> new FrameInjector(monitor, builder -> new CompletedProcess("", 0)),
+                         new LanScanner(dir.resolve("missing-lan")),
+                         new WifiAccessPoints(dir.resolve("missing-aps")),
+                         s -> new HandshakeAnalyzer(s.monitorInterface(), s.apBssid(), s.clientMac(),
+                                 s.channel(), s.frequencyMhz(), dir.toString(), builder -> new CompletedProcess("", 0)),
+                         s -> new PmkidCapture(s.monitorInterface(), s.apBssid(), s.frequencyMhz(),
+                                 dir.toString(), builder -> new CompletedProcess("", 0)),
+                         s -> new BeaconFlood(s.monitorInterface(), builder -> beaconProc)).start(0);
+                 var client = HttpClient.newHttpClient()) {
+                String base = "http://127.0.0.1:" + server.port();
+                var executor = Executors.newSingleThreadExecutor();
+                try {
+                    var startFuture = executor.submit(() -> postJson(client, base + "/api/ops/beacon",
+                            "{\"interface\":\"lab0mon\",\"ssid\":\"lab\",\"channel\":6,\"rate\":50}"));
+                    assertTrue(leaseAcquiring.await(5, TimeUnit.SECONDS));
+
+                    // Concurrent UI polls during radio-lease acquisition must not clear the starting beacon slot.
+                    var caps = JSON.readTree(get(client, base + "/api/ops/capabilities").body());
+                    assertEquals("beacon", caps.path("activeOperation").asText());
+                    var midStatus = get(client, base + "/api/ops/beacon/status");
+                    assertEquals(200, midStatus.statusCode());
+
+                    allowLeaseFinish.countDown();
+                    var startRes = startFuture.get(5, TimeUnit.SECONDS);
+                    assertEquals(200, startRes.statusCode(), startRes.body());
+                    assertTrue(JSON.readTree(startRes.body()).path("running").asBoolean());
+
+                    var stopRes = postJson(client, base + "/api/ops/stop", "{}");
+                    assertEquals(200, stopRes.statusCode());
+                    assertTrue(JSON.readTree(stopRes.body()).path("stopped").asBoolean());
+                } finally {
+                    allowLeaseFinish.countDown();
+                    executor.shutdownNow();
+                }
+            }
+        } finally {
+            restoreProfileProperty(prev);
+        }
+    }
+
     private static String bcastHex() { return "ff:ff:ff:ff:ff:ff"; }
 
     private static void appendFrames(StreamingCaptureProcess proc, int freqMhz, byte[]... frames) throws Exception {

@@ -3,6 +3,14 @@ import { get, send, type Json } from './api';
 export type OperationTabId = 'deauth' | 'uncloak' | 'handshake' | 'pmkid' | 'beacon' | 'evil-twin';
 export type WorkbenchId = 'disruption' | 'key-audit' | 'rf-stress';
 export type OpsStep = { label: string; state: 'pending' | 'active' | 'done' | 'failed' };
+export type PassiveModuleLink = { id: string; label: string };
+export type OpsStory = {
+  finding: string;
+  action: string;
+  verify: string;
+  sourceModule: PassiveModuleLink;
+  verifyModules: ReadonlyArray<PassiveModuleLink>;
+};
 export type OpsWorkbench = {
   id: WorkbenchId;
   label: string;
@@ -13,36 +21,104 @@ export type OpsWorkbench = {
 
 export const WORKBENCHES: readonly OpsWorkbench[] = [
   {
-    id: 'disruption',
-    label: 'Disruption & Reveal',
-    blurb: 'Disconnect clients (Spotter / Lookout) or reveal hidden SSIDs (Whistleblower).',
-    shieldHint: 'Verify in Spotter, Whistleblower & Lookout',
-    operations: [
-      { id: 'deauth', label: 'Client Deauth' },
-      { id: 'uncloak', label: 'Reveal Hidden SSID' },
-    ],
-  },
-  {
     id: 'key-audit',
     label: 'WPA2 Key Audit',
-    blurb: 'Capture 4-way handshake or PMKID material and verify passphrase strength.',
-    shieldHint: 'Check WPA2/PMF posture in Inspector first',
+    blurb: 'Validate WPA2-PSK posture flagged in Inspector via 4-way handshake or PMKID.',
+    shieldHint: 'Audit WPA2/PMF posture in Inspector, then verify passphrase resilience here',
     operations: [
       { id: 'handshake', label: '4-Way Handshake' },
       { id: 'pmkid', label: 'Clientless PMKID' },
     ],
   },
   {
-    id: 'rf-stress',
-    label: 'Rogue AP & RF Stress',
-    blurb: 'Stress-test Lookout flood detection or trigger Inspector evil-twin alerts.',
-    shieldHint: 'Verify live alerts in Lookout & Inspector',
+    id: 'disruption',
+    label: 'Link & Concealment Audit',
+    blurb: 'Test 802.11w PMF resilience against deauth or validate hidden-SSID exposure.',
+    shieldHint: 'Verify reconnects in Spotter & Tracker or revealed names in Whistleblower',
     operations: [
-      { id: 'beacon', label: 'Beacon Flood' },
-      { id: 'evil-twin', label: 'Evil Twin AP' },
+      { id: 'deauth', label: 'PMF Deauth Check' },
+      { id: 'uncloak', label: 'Hidden-SSID Reveal' },
+    ],
+  },
+  {
+    id: 'rf-stress',
+    label: 'Detector & Rogue-AP Stress',
+    blurb: 'Stress-test Lookout flood detection or simulate a rogue AP for Inspector.',
+    shieldHint: 'Verify live anomaly alerts in Lookout & downgrade findings in Inspector',
+    operations: [
+      { id: 'beacon', label: 'Beacon Flood Stress' },
+      { id: 'evil-twin', label: 'Rogue AP Simulation' },
     ],
   },
 ];
+
+const OPERATION_STORIES: Record<OperationTabId, OpsStory> = {
+  handshake: {
+    finding: 'Inspector observed a WPA2-PSK AP (confirm AKM suites and PMF posture first).',
+    action: 'Passively capture EAPOL M1–M4 on client reconnect, then test passphrase strength offline.',
+    verify: 'Review AP posture in Inspector or replay the saved capture in Saved results.',
+    sourceModule: { id: 'inspector', label: 'Inspector' },
+    verifyModules: [
+      { id: 'inspector', label: 'Inspector' },
+      { id: 'saved-results', label: 'Saved results' },
+    ],
+  },
+  pmkid: {
+    finding: 'Inspector observed a WPA2-PSK AP that may expose a PMKID without an active client.',
+    action: 'Capture scoped RSN PMKID frames, convert to .22000 hashes, and verify passphrase resilience.',
+    verify: 'Cross-check AP security findings and advertised RSN fields in Inspector.',
+    sourceModule: { id: 'inspector', label: 'Inspector' },
+    verifyModules: [
+      { id: 'inspector', label: 'Inspector' },
+    ],
+  },
+  deauth: {
+    finding: 'Spotter observed an active client link; check Inspector for 802.11w PMF protection.',
+    action: 'Transmit bounded deauth frames and hold passive capture on the channel for 10 seconds.',
+    verify: 'Confirm client drop/reconnect in Spotter & Tracker (PMF Required should resist).',
+    sourceModule: { id: 'spotter', label: 'Spotter' },
+    verifyModules: [
+      { id: 'spotter', label: 'Spotter' },
+      { id: 'tracker', label: 'Tracker' },
+      { id: 'inspector', label: 'Inspector' },
+    ],
+  },
+  uncloak: {
+    finding: 'Whistleblower flagged a hidden AP with an observed client attached.',
+    action: 'Prompt a brief client reconnect and hold passive capture for 10 seconds to catch the SSID.',
+    verify: 'Confirm the revealed SSID, frame evidence, and confidence score in Whistleblower.',
+    sourceModule: { id: 'whistleblower', label: 'Whistleblower' },
+    verifyModules: [
+      { id: 'whistleblower', label: 'Whistleblower' },
+      { id: 'spotter', label: 'Spotter' },
+    ],
+  },
+  beacon: {
+    finding: 'Lookout tracks rolling beacon density to classify beacon-flood anomalies.',
+    action: 'Broadcast controlled lab beacons on an isolated channel to stress-test flood detection.',
+    verify: 'Stop the flood and inspect anomaly classification and channel load in Lookout.',
+    sourceModule: { id: 'lookout', label: 'Lookout' },
+    verifyModules: [
+      { id: 'lookout', label: 'Lookout' },
+      { id: 'inspector', label: 'Inspector' },
+    ],
+  },
+  'evil-twin': {
+    finding: 'Inspector audits ESS groups for open or weaker rogue APs cloning a network name.',
+    action: 'Host a controlled open lab AP, DHCP pool, and JSON portal on a separate AP interface.',
+    verify: 'Inspect station leases here and verify downgrade or rogue-AP alerts in Inspector.',
+    sourceModule: { id: 'inspector', label: 'Inspector' },
+    verifyModules: [
+      { id: 'inspector', label: 'Inspector' },
+      { id: 'spotter', label: 'Spotter' },
+    ],
+  },
+};
+
+export function operationStory(operation: string): OpsStory | null {
+  const tab = operationTabForActive(operation);
+  return tab ? OPERATION_STORIES[tab] : null;
+}
 export type OpsTool = { name: string; available: boolean; path?: string | null };
 export type OpsCache = { path: string | null; available: boolean; modifiedAt: number; entries: number; error?: string | null };
 export type OpsOperation = { id: string; label: string; ready: boolean; missing: string[] };

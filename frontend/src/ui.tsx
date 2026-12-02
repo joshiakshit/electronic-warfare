@@ -423,7 +423,7 @@ export default function App({ initialTheme }: { initialTheme: Theme }) {
         probes={viewingSnapshot ? (snapshot?.reports.decloaker as Json | undefined)?.totalProbes : undefined}
         topology={viewingSnapshot ? archivedTopology : errors.overview ? null : data.overview} onNavigate={navigate} />
      )}
-     {section.id === 'ops' && <Ops status={status} launchIntent={opsIntent} />}
+     {section.id === 'ops' && <Ops status={status} launchIntent={opsIntent} onNavigate={navigate} />}
      {tab?.kind === 'health' && (
       <CaptureControls wifi={status?.wifi} connected={connected} actions={actions} onRecordings={() => navigate('saved-results')} />
      )}
